@@ -1,5 +1,9 @@
 "use client";
 
+import PaginatedTable from "./PaginatedTable";
+
+import UpdateActionButton from "./UpdateActionButton";
+
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useToast } from "@/context/ToastContext";
 import { apiGet, apiPut } from "@/lib/api";
@@ -124,7 +128,7 @@ export default function ShiftMasterPage() {
 
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div className="overflow-x-auto p-5">
-          <table className="w-full min-w-[760px] border-separate border-spacing-0 text-left text-sm">
+          <PaginatedTable><table className="production-table w-full min-w-[760px] border-separate border-spacing-0 text-left text-sm">
             <thead className="text-xs uppercase text-white">
               <tr>
                 <th className="rounded-l-lg bg-[#0799c9] px-5 py-3">Shift</th>
@@ -135,7 +139,7 @@ export default function ShiftMasterPage() {
                 <th className="rounded-r-lg bg-[#0799c9] px-5 py-3 text-right">Action</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+            <tbody className="[&_td]:border-b [&_td]:border-slate-200 dark:[&_td]:border-slate-700">
               {items.map((item) => (
                 <tr key={item.id}>
                   <td className="px-5 py-4 font-bold text-slate-800 dark:text-white">{item.shift_name}</td>
@@ -148,14 +152,12 @@ export default function ShiftMasterPage() {
                     </span>
                   </td>
                   <td className="px-5 py-4 text-right">
-                    <button className="h-9 rounded-md bg-[#0799c9] px-3 text-xs font-bold text-white hover:bg-[#087ea4]" onClick={() => setEditing(item)} type="button">
-                      Update
-                    </button>
+                    <UpdateActionButton label="Update shift" onClick={() => setEditing(item)} />
                   </td>
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></PaginatedTable>
           {!items.length ? <p className="px-5 py-12 text-center text-sm text-slate-400 dark:text-slate-200">No shift master data.</p> : null}
         </div>
       </div>

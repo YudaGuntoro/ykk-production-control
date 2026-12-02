@@ -6,6 +6,8 @@ function getFallbackBaseUrl() {
     return `http://localhost:${fallbackApiPort}`;
   }
 
+  if (window.location.protocol === "https:" && window.location.port === "3443") return window.location.origin;
+
   const host =
     window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1"
       ? "localhost"
@@ -56,5 +58,7 @@ export function clearStoredApiBaseUrl() {
 }
 
 export function getRuntimeApiBaseUrl(buildTimeBaseUrl?: string) {
+  // The local HTTPS gateway serves the API on the same origin.
+  if (typeof window !== "undefined" && window.location.protocol === "https:" && window.location.port === "3443") return window.location.origin;
   return normalizeApiBaseUrl(getStoredApiBaseUrl() || buildTimeBaseUrl);
 }

@@ -1,18 +1,23 @@
 "use client";
 
+import DetailActionButton from "./DetailActionButton";
+
 import { FormEvent, KeyboardEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { useToast } from "@/context/ToastContext";
 import { apiGet, apiPost } from "@/lib/api";
 import type { ActiveOperatorSummary, AreaMaster, ProductionActiveOperator, ProductionWorkOrder, ProductionWorkOrderStatus } from "./types";
-import { formatDateTime, StatusBadge, statusStyles, useDebouncedValue } from "./ui";
+import { dateValueToParam, formatDateTime, isDateMatchFilter, ProductionDateFilter, StatusBadge, statusStyles, todayParam, useDebouncedValue, type ProductionDateFilterMode, type ProductionDateRange } from "./ui";
 
 const inputClass =
   "h-11 w-full rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-800 placeholder:text-slate-500 outline-none focus:border-[#0799c9] focus:ring-2 focus:ring-cyan-500/10 disabled:cursor-not-allowed disabled:opacity-100 dark:border-slate-600 dark:bg-slate-950 dark:text-slate-50 dark:placeholder:text-slate-300 disabled:dark:text-slate-300";
 const scanButtonClass =
   "h-11 w-full shrink-0 rounded-md bg-[#0799c9] px-4 text-sm font-bold leading-tight text-white transition hover:bg-[#087ea4] disabled:bg-[#0f5f78] disabled:text-cyan-50 disabled:opacity-100 sm:w-[122px]";
 
-const activeStatuses = new Set(["WAITING", "IN_PROGRESS"]);
-const statusOptions: Array<ProductionWorkOrderStatus | "ALL"> = ["ALL", "WAITING", "IN_PROGRESS", "FINISH"];
+const activeStatuses = new Set(["WAITING", "IN_PROGRESS", "REMAINING"]);
+const workstationAreaStorageKey = "production-workstation-area-id";
+const statusOptions: Array<ProductionWorkOrderStatus | "ALL"> = ["ALL", "WAITING", "IN_PROGRESS", "REMAINING", "FINISH"];
+type AreaGroup = { id: number; group_code: string; group_name: string | null; area_master_id: number };
+type OperatorPreview = { group_id: number; group_code: string; area_name: string; operator_id: number; employee_no: string; full_name: string; department: string; work_orders: { id: number; order_number: string; lot_no: string | null }[] };
 
 function isActiveOrder(order: ProductionWorkOrder) {
   return activeStatuses.has(order.status);
@@ -43,10 +48,22 @@ export default function ProductionControlPage() {
   const [areaMasters, setAreaMasters] = useState<AreaMaster[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [selectedAreaMasterId, setSelectedAreaMasterId] = useState("");
+  const [groups, setGroups] = useState<AreaGroup[]>([]);
+  const [selectedGroupId, setSelectedGroupId] = useState("");
+  const [groupLoading, setGroupLoading] = useState(false);
   const [statusFilter, setStatusFilter] = useState<ProductionWorkOrderStatus | "ALL">("ALL");
   const [orderNumberFilter, setOrderNumberFilter] = useState("");
+  const [ordersPage, setOrdersPage] = useState(1);
+  const [ordersPageSize, setOrdersPageSize] = useState(10);
+  const [ordersDateMode, setOrdersDateMode] = useState<ProductionDateFilterMode>("date");
+  const [ordersDate, setOrdersDate] = useState("");
+  const [ordersDateRange, setOrdersDateRange] = useState<ProductionDateRange>({ startDate: "", endDate: "" });
+  const [ordersDateResetKey, setOrdersDateResetKey] = useState(0);
   const [orderNumberCode, setOrderNumberCode] = useState("");
   const [operatorCardUid, setOperatorCardUid] = useState("");
+  const [addOperatorOpen, setAddOperatorOpen] = useState(false);
+  const [operatorPreview, setOperatorPreview] = useState<OperatorPreview | null>(null);
+  const [verifiedOperatorCode, setVerifiedOperatorCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [shiftPromptKey, setShiftPromptKey] = useState<string | null>(null);
   const [confirmRemoveShiftOperators, setConfirmRemoveShiftOperators] = useState(false);
@@ -54,6 +71,8 @@ export default function ProductionControlPage() {
   const [detailOpen, setDetailOpen] = useState(false);
   const [cancelFinishReason, setCancelFinishReason] = useState("");
   const [cancelFinishModalOpen, setCancelFinishModalOpen] = useState(false);
+  const [remainingReason, setRemainingReason] = useState("");
+  const [remainingModalOpen, setRemainingModalOpen] = useState(false);
 
   const load = useCallback(async (preferredId?: number, nextStatusFilter = statusFilter) => {
     try {
@@ -80,29 +99,47 @@ export default function ProductionControlPage() {
     void load();
   }, [load]);
 
-  const loadActiveOperators = useCallback(async () => {
-    try {
-      setActiveSummary(await apiGet<ActiveOperatorSummary>("/api/production/active-operators"));
-    } catch (err) {
-      toast.error({ message: err instanceof Error ? err.message : "Failed to load active operators." });
-    }
-  }, [toast]);
-
   const loadAreaMasters = useCallback(async () => {
     try {
       const areas = await apiGet<AreaMaster[]>("/api/production/line-master?page=1&pageSize=100&isActive=true");
       const sortedAreas = [...areas].sort((left, right) => left.id - right.id);
       setAreaMasters(sortedAreas);
-      setSelectedAreaMasterId(sortedAreas[0] ? String(sortedAreas[0].id) : "");
+      let savedAreaId: string | null = null;
+      try { savedAreaId = window.localStorage.getItem(workstationAreaStorageKey); } catch { /* Storage may be unavailable. */ }
+      const savedArea = sortedAreas.find((area) => String(area.id) === savedAreaId);
+      setSelectedAreaMasterId(savedArea ? String(savedArea.id) : sortedAreas[0] ? String(sortedAreas[0].id) : "");
     } catch (err) {
       toast.error({ message: err instanceof Error ? err.message : "Failed to load area master." });
     }
   }, [toast]);
 
   useEffect(() => {
-    void loadActiveOperators();
     void loadAreaMasters();
-  }, [loadActiveOperators, loadAreaMasters]);
+  }, [loadAreaMasters]);
+
+  useEffect(() => {
+    let active = true;
+    if (!selectedGroupId) return () => { active = false; };
+    const activate = (initial: boolean) => {
+      if (initial && active) { setGroupLoading(true); setActiveSummary(null); }
+      return apiPost<ActiveOperatorSummary>(`/api/production/groups/${selectedGroupId}/activate`)
+        .then((summary) => { if (active) setActiveSummary(summary); })
+        .catch((err) => { if (active) toast.error({ message: err instanceof Error ? err.message : "Failed to activate group." }); })
+        .finally(() => { if (active && initial) setGroupLoading(false); });
+    };
+    void Promise.resolve().then(() => { if (active) void activate(true); });
+    const interval = window.setInterval(() => void activate(false), 60_000);
+    return () => { active = false; window.clearInterval(interval); };
+  }, [selectedGroupId, toast]);
+
+  useEffect(() => {
+    let active = true;
+    if (!selectedAreaMasterId) return () => { active = false; };
+    apiGet<AreaGroup[]>(`/api/production/groups?areaId=${encodeURIComponent(selectedAreaMasterId)}&isActive=true`)
+      .then((items) => { if (active) setGroups(items); })
+      .catch((err) => { if (active) { setGroups([]); toast.error({ message: err instanceof Error ? err.message : "Failed to load groups." }); } });
+    return () => { active = false; };
+  }, [selectedAreaMasterId, toast]);
 
   const selected = useMemo(
     () => orders.find((order) => order.id === selectedId) ?? null,
@@ -112,25 +149,22 @@ export default function ProductionControlPage() {
   const activeOperators = activeSummary?.operators ?? [];
   const activeOperatorIds = activeOperators.map((operator) => operator.id).join("-");
   const activeOrders = useMemo(() => orders.filter(isActiveOrder), [orders]);
-  const selectedAreaMaster = useMemo(
-    () => areaMasters.find((area) => String(area.id) === selectedAreaMasterId) ?? null,
-    [areaMasters, selectedAreaMasterId],
-  );
-  const selectedAreaText = selectedAreaMaster
-    ? [selectedAreaMaster.line_no, selectedAreaMaster.line_name].filter(Boolean).join(" - ")
-    : "";
   const debouncedOrderNumberFilter = useDebouncedValue(orderNumberFilter, 300);
   const visibleOrders = useMemo(() => {
     const keyword = debouncedOrderNumberFilter.trim().toLowerCase();
-    if (!keyword) {
-      return orders;
-    }
-
-    return orders.filter((order) =>
-      (order.lot_no || "").toLowerCase().includes(keyword) ||
-      order.order_number.toLowerCase().includes(keyword),
-    );
-  }, [debouncedOrderNumberFilter, orders]);
+    return orders.filter((order) => {
+      const matchesKeyword = !keyword || (order.lot_no || "").toLowerCase().includes(keyword) || order.order_number.toLowerCase().includes(keyword);
+      const hasDateFilter = Boolean(ordersDate || ordersDateRange.startDate || ordersDateRange.endDate);
+      const matchesArea = !selectedAreaMasterId || order.line_master_id === Number(selectedAreaMasterId) || (order.line_master_id == null && order.status === "WAITING");
+      const matchesGroup = !selectedGroupId || order.group_id == null || order.group_id === Number(selectedGroupId);
+      const matchesDefaultPeriod = Boolean(keyword || hasDateFilter) || isActiveOrder(order) || (order.status === "FINISH" && dateValueToParam(order.completed_at) === todayParam());
+      return matchesArea && matchesGroup && matchesKeyword && matchesDefaultPeriod && (!hasDateFilter || isDateMatchFilter(order.plan_date, ordersDateMode, ordersDate, ordersDateRange));
+    });
+  }, [debouncedOrderNumberFilter, orders, ordersDate, ordersDateMode, ordersDateRange, selectedAreaMasterId, selectedGroupId]);
+  const ordersTotalPages = Math.max(1, Math.ceil(visibleOrders.length / ordersPageSize));
+  const currentOrdersPage = Math.min(ordersPage, ordersTotalPages);
+  const ordersStart = (currentOrdersPage - 1) * ordersPageSize;
+  const pagedOrders = visibleOrders.slice(ordersStart, ordersStart + ordersPageSize);
   const runningOrders = useMemo(
     () => activeOrders.filter((order) => order.status === "IN_PROGRESS"),
     [activeOrders],
@@ -159,7 +193,11 @@ export default function ProductionControlPage() {
 
   async function scanOrderNumber(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const code = orderNumberCode.trim();
+    await scanLot(orderNumberCode);
+  }
+
+  async function scanLot(value: string) {
+    const code = value.trim();
     if (!code) {
       toast.error({ message: "Input Lot No first." });
       return;
@@ -185,7 +223,7 @@ export default function ProductionControlPage() {
     }
   }
 
-  async function scanOperator(event: FormEvent<HTMLFormElement>) {
+  async function previewOperator(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const cardUid = operatorCardUid.trim();
     if (!cardUid) {
@@ -195,15 +233,33 @@ export default function ProductionControlPage() {
 
     setBusy(true);
     try {
-      const summary = await apiPost<ActiveOperatorSummary>("/api/production/active-operators/scan", { card_uid: cardUid });
-      setOperatorCardUid("");
-      setActiveSummary(summary);
-      toast.success({ message: "Operator is active and will be used for the next started Order Number." });
+      const result = await apiPost<OperatorPreview>("/api/production/active-operators/preview", { card_uid: cardUid, group_id: Number(selectedGroupId) });
+      setOperatorPreview(result);
+      setVerifiedOperatorCode(cardUid);
     } catch (err) {
-      toast.error({ message: err instanceof Error ? err.message : "Failed to scan operator." });
+      setOperatorPreview(null);
+      setVerifiedOperatorCode("");
+      toast.error({ message: err instanceof Error ? err.message : "Failed to find operator." });
     } finally {
       setBusy(false);
     }
+  }
+
+  async function confirmAddOperator() {
+    if (!operatorPreview || !verifiedOperatorCode || String(operatorPreview.group_id) !== selectedGroupId) return;
+    setBusy(true);
+    try {
+      const summary = await apiPost<ActiveOperatorSummary>("/api/production/active-operators/scan", { card_uid: verifiedOperatorCode, group_id: operatorPreview.group_id, require_new: true, expected_work_order_ids: operatorPreview.work_orders.map((order) => order.id) });
+      setActiveSummary(summary);
+      setAddOperatorOpen(false);
+      setOperatorPreview(null);
+      setOperatorCardUid("");
+      setVerifiedOperatorCode("");
+      await load();
+      toast.success({ message: "Operator added to the selected group." });
+    } catch (err) {
+      toast.error({ message: err instanceof Error ? err.message : "Failed to add operator." });
+    } finally { setBusy(false); }
   }
 
   async function removeOperator(operatorId: number) {
@@ -226,8 +282,10 @@ export default function ProductionControlPage() {
     try {
       const order = await apiPost<ProductionWorkOrder>(`/api/production/work-orders/${selected.id}/${path}`, body);
       await refreshFromResponse(order, success);
+      return true;
     } catch (err) {
       toast.error({ message: err instanceof Error ? err.message : "Process failed." });
+      return false;
     } finally {
       setBusy(false);
     }
@@ -250,9 +308,9 @@ export default function ProductionControlPage() {
   }
 
   const selectedOperators = selected?.operators ?? [];
-  const canScanOperator = true;
-  const canStart = Boolean(selected && selected.status === "WAITING" && activeOperators.length > 0 && selectedAreaMasterId);
-  const canFinish = selected?.status === "IN_PROGRESS";
+  const canScanOperator = Boolean(selectedGroupId && !groupLoading && activeSummary);
+  const canStart = Boolean(selected && (selected.status === "WAITING" || selected.status === "REMAINING") && activeOperators.length > 0 && selectedAreaMasterId && selectedGroupId && !groupLoading && (!selected.group_id || selected.group_id === Number(selectedGroupId)));
+  const canFinish = Boolean(selected?.status === "IN_PROGRESS" && (!selected.group_id || selected.group_id === Number(selectedGroupId)));
   const canCancelFinish = selected?.status === "FINISH" && Boolean(selected.completed_at);
 
   useEffect(() => {
@@ -263,6 +321,8 @@ export default function ProductionControlPage() {
 
   function startBlockedReason() {
     if (!selected) return "Pilih Order Number terlebih dahulu.";
+    if (!selectedGroupId || groupLoading || !activeSummary) return "Pilih group terlebih dahulu.";
+    if (selected.group_id && selected.group_id !== Number(selectedGroupId)) return "Pilih group yang sesuai dengan work order ini.";
     if (activeOperators.length < 1) return "Tidak boleh Start karena belum ada operator aktif. Scan minimal 1 operator terlebih dahulu.";
     if (!selectedAreaMasterId) return "Area kerja belum tersedia. Tambahkan Area Master terlebih dahulu.";
     if (selected.status === "IN_PROGRESS") return "Tidak boleh Start karena Order Number sudah berjalan.";
@@ -272,6 +332,7 @@ export default function ProductionControlPage() {
 
   function finishBlockedReason() {
     if (!selected) return "Pilih Order Number terlebih dahulu.";
+    if (selected.group_id && selected.group_id !== Number(selectedGroupId)) return "Pilih group yang sesuai dengan work order ini.";
     if (selected.status === "FINISH") return "Tidak boleh Finish karena Order Number sudah finish.";
     return "Tidak boleh Finish karena Order Number belum Start / belum IN PROGRESS.";
   }
@@ -308,6 +369,16 @@ export default function ProductionControlPage() {
     setCancelFinishModalOpen(false);
   }
 
+  async function submitRemaining(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const reason = remainingReason.trim();
+    if (!reason) { toast.error({ message: "Alasan remaining wajib diisi." }); return; }
+    if (await action("remaining", { remarks: reason }, "Work order marked as remaining.")) {
+      setRemainingReason("");
+      setRemainingModalOpen(false);
+    }
+  }
+
   function keepShiftOperators() {
     if (shiftPromptKey && typeof window !== "undefined") {
       window.localStorage.setItem(shiftPromptKey, "done");
@@ -319,7 +390,7 @@ export default function ProductionControlPage() {
   async function removeAllShiftOperators() {
     setBusy(true);
     try {
-      const summary = await apiPost<ActiveOperatorSummary>("/api/production/active-operators/remove-all");
+      const summary = await apiPost<ActiveOperatorSummary>(`/api/production/active-operators/remove-all?groupId=${selectedGroupId}`);
       if (shiftPromptKey && typeof window !== "undefined") {
         window.localStorage.setItem(shiftPromptKey, "done");
       }
@@ -336,6 +407,27 @@ export default function ProductionControlPage() {
 
   return (
     <div className="space-y-6">
+      {addOperatorOpen ? (
+        <div className="fixed inset-0 z-[100010] flex items-center justify-center bg-slate-950/50 p-4">
+          <div role="dialog" aria-modal="true" aria-labelledby="add-operator-title" className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900 sm:p-6">
+            <h2 id="add-operator-title" className="text-lg font-bold text-slate-900 dark:text-white">Add Operator</h2>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Scan ID untuk memeriksa operator sebelum ditambahkan.</p>
+            <div className="mt-4 grid grid-cols-2 gap-3 rounded-lg bg-slate-50 p-3 text-sm dark:bg-slate-800">
+              <div><p className="text-xs text-slate-500 dark:text-slate-400">Area</p><p className="mt-1 font-bold text-slate-800 dark:text-white">{areaMasters.find((area) => String(area.id) === selectedAreaMasterId)?.line_name || "-"}</p></div>
+              <div><p className="text-xs text-slate-500 dark:text-slate-400">Group</p><p className="mt-1 font-bold text-slate-800 dark:text-white">{groups.find((group) => String(group.id) === selectedGroupId)?.group_code || "-"}</p></div>
+            </div>
+            <form className="mt-4" onSubmit={(event) => void previewOperator(event)}>
+              <label htmlFor="add-operator-card" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">Operator ID</label>
+              <div className="mt-2 flex gap-2"><input id="add-operator-card" autoFocus className={inputClass} disabled={busy} value={operatorCardUid} onChange={(event) => { setOperatorCardUid(event.target.value); setOperatorPreview(null); setVerifiedOperatorCode(""); }} placeholder="Scan card UID / employee no" /><button className={`${scanButtonClass} !w-auto`} disabled={busy || !operatorCardUid.trim()} type="submit">Check</button></div>
+            </form>
+            {operatorPreview ? <div className="mt-4 space-y-3">
+              <div className="rounded-lg border border-cyan-200 bg-cyan-50 p-3 dark:border-cyan-800 dark:bg-cyan-950/30"><p className="text-xs font-bold uppercase text-cyan-700 dark:text-cyan-300">Operator</p><p className="mt-1 font-bold text-slate-900 dark:text-white">{operatorPreview.full_name}</p><p className="mt-1 text-xs text-slate-600 dark:text-slate-300">{operatorPreview.employee_no} / {operatorPreview.department}</p></div>
+              <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-700"><p className="text-xs font-bold uppercase text-slate-500 dark:text-slate-300">WO yang sedang berjalan</p>{operatorPreview.work_orders.length ? <ul className="mt-2 max-h-36 space-y-1 overflow-y-auto text-sm text-slate-700 dark:text-slate-200">{operatorPreview.work_orders.map((order) => <li key={order.id}>{order.order_number}{order.lot_no ? ` / ${order.lot_no}` : ""}</li>)}</ul> : <p className="mt-2 text-sm text-slate-500">Tidak ada WO yang sedang berjalan pada group ini.</p>}<p className="mt-2 text-xs text-slate-400">Daftar WO dapat berubah sebelum konfirmasi.</p></div>
+            </div> : null}
+            <div className="mt-5 flex justify-end gap-3"><button type="button" disabled={busy} className="h-10 rounded-lg border border-slate-300 px-4 text-sm font-bold text-slate-600 dark:border-slate-700 dark:text-slate-200" onClick={() => { setAddOperatorOpen(false); setOperatorCardUid(""); setOperatorPreview(null); setVerifiedOperatorCode(""); }}>Cancel</button><button type="button" disabled={busy || !operatorPreview} onClick={() => void confirmAddOperator()} className="h-10 rounded-lg bg-[#0799c9] px-5 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">Confirm</button></div>
+          </div>
+        </div>
+      ) : null}
       {operatorPendingRemove ? (
         <div className="fixed inset-0 z-[100010] flex items-center justify-center bg-slate-950/50 px-4">
           <div className="w-full max-w-md rounded-lg bg-white p-5 shadow-xl dark:bg-slate-900">
@@ -368,6 +460,21 @@ export default function ProductionControlPage() {
         </div>
       ) : null}
 
+      {remainingModalOpen ? (
+        <div className="fixed inset-0 z-[100010] flex items-center justify-center bg-slate-950/50 px-4">
+          <form className="w-full max-w-md rounded-lg bg-white p-5 shadow-xl dark:bg-slate-900" onSubmit={(event) => void submitRemaining(event)}>
+            <h2 className="text-lg font-black text-slate-900 dark:text-white">Remaining</h2>
+            <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">Masukkan alasan work order menjadi remaining.</p>
+            <label className="mt-5 block"><span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">Reason</span>
+              <textarea autoFocus required className="mt-2 min-h-28 w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 dark:border-slate-600 dark:bg-slate-950 dark:text-slate-50" value={remainingReason} onChange={(event) => setRemainingReason(event.target.value)} placeholder="Masukkan alasan remaining" />
+            </label>
+            <div className="mt-5 grid grid-cols-2 gap-3">
+              <button className="h-10 rounded-md bg-orange-600 text-xs font-bold text-white hover:bg-orange-700 disabled:opacity-50" disabled={busy} type="submit">Submit</button>
+              <button className="h-10 rounded-md border border-slate-200 text-xs font-bold text-slate-700 dark:text-slate-200" disabled={busy} type="button" onClick={() => { setRemainingModalOpen(false); setRemainingReason(""); }}>Batal</button>
+            </div>
+          </form>
+        </div>
+      ) : null}
       {cancelFinishModalOpen ? (
         <div className="fixed inset-0 z-[100010] flex items-center justify-center bg-slate-950/50 px-4">
           <form className="w-full max-w-md rounded-lg bg-white p-5 shadow-xl dark:bg-slate-900" onSubmit={(event) => void submitCancelFinish(event)}>
@@ -453,19 +560,41 @@ export default function ProductionControlPage() {
         </div>
       ) : null}
 
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-col gap-4 border-l-4 border-[#0799c9] py-1 pl-4">
         <div className="min-w-0">
           <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#0799c9]">Operation</p>
-          <h1 className="mt-2 text-2xl font-black leading-tight text-slate-900 dark:text-white">Production Control Panel</h1>
-          <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-500 dark:text-slate-300">Scan operators once, then use the active team for every started order until they are removed.</p>
+          <h1 className="mt-2 text-2xl font-bold leading-tight tracking-tight text-slate-900 dark:text-white">Workstation</h1>
         </div>
       </div>
 
-      <section className="rounded-lg border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <div className="grid gap-0 divide-y divide-slate-100 dark:divide-slate-800 xl:grid-cols-[1fr_1fr_0.8fr] xl:divide-x xl:divide-y-0">
-          <form className="p-4 sm:p-5" onSubmit={(event) => void scanOrderNumber(event)}>
+      <section className="overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900">
+        <div className="flex items-center gap-3 border-b border-slate-200 bg-slate-50 px-5 py-4 dark:border-slate-700 dark:bg-slate-800/50 sm:px-6">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center text-cyan-700 dark:text-cyan-400" aria-hidden="true"><svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M4 7V4h3m10 0h3v3M4 17v3h3m10 0h3v-3M4 12h16" /></svg></span>
+          <div><h2 className="text-sm font-bold text-slate-900 dark:text-white">Workstation Operations</h2>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Choose an area and group, then scan the lot.</p></div>
+        </div>
+        <div className="grid gap-6 p-5 sm:p-6 lg:grid-cols-2 lg:gap-8">
+          <div className="order-2 grid content-start gap-4 sm:grid-cols-2 lg:border-l lg:border-slate-100 lg:pl-8 dark:lg:border-slate-800">
+            <div>
+              <label htmlFor="production-area" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">Area</label>
+              <select id="production-area" className={`${inputClass} mt-2`} disabled={areaMasters.length === 0 || busy} value={selectedAreaMasterId} onChange={(event) => { const areaId = event.target.value; try { window.localStorage.setItem(workstationAreaStorageKey, areaId); } catch { /* Storage may be unavailable. */ } setOrdersPage(1); setSelectedAreaMasterId(areaId); setSelectedGroupId(""); setActiveSummary(null); setGroupLoading(false); setGroups([]); }}>
+                {areaMasters.length === 0 ? <option value="">Area belum tersedia</option> : null}
+                {areaMasters.map((area) => <option key={area.id} value={String(area.id)}>{area.line_name || area.line_no}</option>)}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="production-group" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">Group</label>
+              <select id="production-group" className={`${inputClass} mt-2`} value={selectedGroupId} onChange={(event) => { setOrdersPage(1); setActiveSummary(null); setGroupLoading(Boolean(event.target.value)); setSelectedGroupId(event.target.value); }} disabled={!selectedAreaMasterId || groups.length === 0 || busy}>
+                <option value="">{groups.length ? "Select Group" : "No groups available"}</option>
+                {groups.map((group) => <option key={group.id} value={String(group.id)}>{group.group_code}{group.group_name ? ` - ${group.group_name}` : ""}</option>)}
+              </select>
+            </div>
+              <p className="text-xs leading-5 text-slate-600 dark:text-slate-300 sm:col-span-2">{groupLoading ? "Loading group operators..." : "Operator aktif dan work order mengikuti group yang dipilih."}</p>
+          </div>
+          <div className="contents">
+          <form className="order-1" onSubmit={(event) => void scanOrderNumber(event)}>
             <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">Lot No</label>
-            <div className="mt-3 flex flex-col gap-3 sm:flex-row">
+            <div className="mt-2 flex flex-col gap-2 sm:flex-row">
               <input
                 autoFocus
                 className={inputClass}
@@ -475,63 +604,40 @@ export default function ProductionControlPage() {
                 placeholder="Scan / type Lot No"
                 value={orderNumberCode}
               />
-              <button className={scanButtonClass} disabled={busy} type="submit">
-                Scan Lot
-              </button>
+              <button className={scanButtonClass} disabled={busy} type="submit">Scan Lot</button>
             </div>
+            <p className="mt-3 text-xs leading-5 text-slate-500 dark:text-slate-400">Scan or enter a lot number to find a work order.</p>
           </form>
 
-          <form className="p-4 sm:p-5" onSubmit={(event) => void scanOperator(event)}>
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">Scan Operator Aktif</label>
-            <div className="mt-3 flex flex-col gap-3 sm:flex-row">
-              <input
-                className={inputClass}
-                disabled={!canScanOperator || busy}
-                onChange={(event) => setOperatorCardUid(event.target.value)}
-                placeholder="Scan card UID"
-                value={operatorCardUid}
-              />
-              <button className={scanButtonClass} disabled={!canScanOperator || busy} type="submit">
-                Scan Operator
-              </button>
-            </div>
-          </form>
-
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            <div className="p-4 sm:p-5">
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">Area</label>
-              <input
-                className={`${inputClass} mt-3`}
-                disabled
-                placeholder="Area belum tersedia"
-                value={selectedAreaText}
-              />
-              <p className="mt-2 text-xs text-slate-400 dark:text-slate-300">Dipakai saat Start Order Number.</p>
-            </div>
-            <div className="grid grid-cols-3 divide-x divide-slate-100 dark:divide-slate-800">
-              <div className="p-3 sm:p-5">
-                <p className="text-[11px] font-semibold leading-tight text-slate-500 dark:text-slate-300 sm:text-xs">Active Orders</p>
-                <p className="mt-2 text-2xl font-black text-slate-900 dark:text-white">{activeOrders.length}</p>
-              </div>
-              <div className="p-3 sm:p-5">
-                <p className="text-[11px] font-semibold leading-tight text-slate-500 dark:text-slate-300 sm:text-xs">Running in Parallel</p>
-                <p className="mt-2 text-2xl font-black text-slate-900 dark:text-white">{runningOrders.length}</p>
-              </div>
-              <div className="p-3 sm:p-5">
-                <p className="text-[11px] font-semibold leading-tight text-slate-500 dark:text-slate-300 sm:text-xs">Active Operators</p>
-                <p className="mt-2 text-2xl font-black text-slate-900 dark:text-white">{activeOperators.length}</p>
-              </div>
-            </div>
           </div>
         </div>
+            <div className="grid grid-cols-1 gap-3 border-t border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-950/30 sm:grid-cols-3 sm:p-5">
+              {[
+                { label: "Active Orders", value: activeOrders.length, color: "border-sky-200 dark:border-sky-800", iconColor: "bg-sky-50 text-sky-600 dark:bg-sky-500/10 dark:text-sky-400", icon: "M8 4h8M8 3h8v3H8zM6 5H5a1 1 0 0 0-1 1v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a1 1 0 0 0-1-1h-1M8 11h8M8 15h8" },
+                { label: "Running in Parallel", value: runningOrders.length, color: "border-blue-200 dark:border-blue-800", iconColor: "bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400", icon: "M4 7h11m-3-3 3 3-3 3M20 17H9m3-3-3 3 3 3" },
+                { label: "Active Operators", value: activeOperators.length, color: "border-emerald-200 dark:border-emerald-800", iconColor: "bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400", icon: "M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" },
+              ].map((metric) => (
+                <div key={metric.label} className={`flex items-start justify-between gap-4 rounded-xl border bg-white p-5 shadow-sm transition-shadow hover:shadow-md dark:bg-slate-900 sm:p-6 ${metric.color}`}>
+                  <div>
+                    <p className="text-sm font-semibold text-slate-500 dark:text-slate-400">{metric.label}</p>
+                    <p className="mt-3 text-3xl font-bold tracking-tight text-slate-900 dark:text-white">{metric.value}</p>
+                  </div>
+                  <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${metric.iconColor}`} aria-hidden="true">
+                    <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={metric.icon} /></svg>
+                  </span>
+                </div>
+              ))}
+            </div>
       </section>
 
-      <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-5">
+      <section className="rounded-2xl border border-slate-300 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900 sm:p-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="font-bold text-slate-900 dark:text-white">Operator Aktif</h2>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">Operator Aktif <span className="ml-1 rounded-full bg-cyan-50 px-2 py-0.5 text-xs font-semibold text-cyan-700 dark:bg-cyan-500/10 dark:text-cyan-300">{activeOperators.length}</span></h2>
             <p className="mt-1 text-xs text-slate-400 dark:text-slate-300">Current shift: {shiftText(activeSummary)}</p>
           </div>
+          <div className="flex flex-col gap-2 sm:flex-row">
+          <button type="button" disabled={!canScanOperator || busy} onClick={() => { setOperatorCardUid(""); setOperatorPreview(null); setVerifiedOperatorCode(""); setAddOperatorOpen(true); }} className="h-9 rounded-md bg-[#0799c9] px-4 text-xs font-bold text-white hover:bg-[#087ea4] disabled:cursor-not-allowed disabled:opacity-40">+ Add Operator</button>
           <button
             className="h-9 w-full rounded-md border border-rose-200 px-3 text-xs font-bold text-rose-600 hover:bg-rose-50 disabled:opacity-40 dark:border-rose-500/30 dark:text-rose-300 sm:w-auto"
             disabled={!activeOperators.length || busy}
@@ -543,13 +649,14 @@ export default function ProductionControlPage() {
           >
             Remove All
           </button>
+          </div>
         </div>
         <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {activeOperators.length ? activeOperators.map((operator) => (
-            <div className="rounded-md bg-slate-50 p-3 dark:bg-slate-800" key={operator.id}>
+            <div className="rounded-xl border border-slate-300 bg-slate-50 p-4 dark:border-slate-600 dark:bg-slate-800" key={operator.id}>
               <div className="flex flex-col gap-3 min-[420px]:flex-row min-[420px]:items-start min-[420px]:justify-between">
                 <div className="min-w-0">
-                  <p className="truncate text-sm font-black text-slate-900 dark:text-white">{operator.full_name}</p>
+                  <p className="truncate text-sm font-bold text-slate-900 dark:text-white">{operator.full_name}</p>
                   <p className="mt-1 text-xs text-slate-500 dark:text-slate-300">{operator.employee_no} / {operator.department}</p>
                   <p className="mt-1 text-xs text-slate-400 dark:text-slate-300">{operator.shift_name || "-"} / {operator.shift_type || "-"}</p>
                 </div>
@@ -559,31 +666,39 @@ export default function ProductionControlPage() {
               </div>
             </div>
           )) : (
-            <p className="rounded-md bg-slate-50 px-3 py-4 text-sm font-semibold text-slate-400 dark:bg-slate-800 dark:text-slate-200">No active operators.</p>
+            <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-5 text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 sm:col-span-2 xl:col-span-4">No active operators.</p>
           )}
         </div>
       </section>
 
-      <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <section className="overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900">
         <div className="flex flex-col gap-3 border-b border-slate-100 px-4 py-4 dark:border-slate-800 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
           <div>
-            <h2 className="font-bold text-slate-900 dark:text-white">Work Orders</h2>
-            <p className="mt-1 text-xs text-slate-400 dark:text-slate-300">Sorted by latest updated time, newest first.</p>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">Work Orders</h2>
+            <p className="mt-1 text-xs text-slate-400 dark:text-slate-300">Open work orders and orders finished today. Use date or search to find older orders.</p>
           </div>
-          <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_160px] lg:flex lg:items-end lg:gap-5">
+          <div className="grid w-full gap-4 sm:grid-cols-2 xl:w-auto xl:grid-cols-[minmax(240px,300px)_minmax(220px,280px)_160px] xl:items-end">
+            <div className="min-w-0">
+              <p className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">Production Date</p>
+              <ProductionDateFilter fullWidth showClear={Boolean(ordersDate || ordersDateRange.startDate || ordersDateRange.endDate)} date={ordersDate} mode={ordersDateMode} range={ordersDateRange} resetKey={ordersDateResetKey}
+                onDateChange={(value) => { setOrdersDate(value); setOrdersPage(1); }}
+                onModeChange={setOrdersDateMode}
+                onRangeChange={(value) => { setOrdersDateRange(value); setOrdersPage(1); }}
+                onClear={() => { setOrdersDate(""); setOrdersDateRange({ startDate: "", endDate: "" }); setOrdersDateResetKey((value) => value + 1); setOrdersPage(1); }} />
+            </div>
             <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">
               Lot No / Order Number
               <div className="mt-2 flex gap-2">
                 <input
-                  className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 outline-none placeholder:text-slate-400 focus:border-[#0799c9] focus:ring-2 focus:ring-cyan-500/10 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 lg:w-[280px]"
-                  onChange={(event) => setOrderNumberFilter(event.target.value)}
+                  className="h-11 w-full min-w-0 rounded-lg border border-gray-300 bg-white px-4 text-sm font-semibold text-gray-900 outline-none placeholder:text-slate-400 focus:border-[#0799c9] focus:ring-2 focus:ring-cyan-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-slate-100 dark:placeholder:text-slate-500"
+                  onChange={(event) => { setOrdersPage(1); setOrderNumberFilter(event.target.value); }}
                   placeholder="Scan / type Lot No or order number"
                   value={orderNumberFilter}
                 />
                 {orderNumberFilter ? (
                   <button
-                    className="h-9 w-9 rounded-md border border-slate-200 text-xs font-black text-slate-500 hover:border-[#0799c9] hover:text-[#0799c9] dark:border-slate-700 dark:text-slate-300"
-                    onClick={() => setOrderNumberFilter("")}
+                    className="h-11 w-11 shrink-0 rounded-lg border border-slate-200 text-xs font-bold text-slate-500 hover:border-[#0799c9] hover:text-[#0799c9] dark:border-slate-700 dark:text-slate-300"
+                    onClick={() => { setOrdersPage(1); setOrderNumberFilter(""); }}
                     type="button"
                     aria-label="Clear Lot No filter"
                   >
@@ -592,11 +707,11 @@ export default function ProductionControlPage() {
                 ) : null}
               </div>
             </label>
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300 lg:min-w-[150px]">
+            <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">
               Status
               <select
-                className="mt-2 h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 outline-none focus:border-[#0799c9] focus:ring-2 focus:ring-cyan-500/10 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                onChange={(event) => setStatusFilter(event.target.value as ProductionWorkOrderStatus | "ALL")}
+                className="mt-2 h-11 w-full rounded-lg border border-gray-300 bg-white px-4 text-sm font-semibold text-gray-900 outline-none focus:border-[#0799c9] focus:ring-2 focus:ring-cyan-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-slate-100"
+                onChange={(event) => { setOrdersPage(1); setStatusFilter(event.target.value as ProductionWorkOrderStatus | "ALL"); }}
                 value={statusFilter}
               >
                 {statusOptions.map((status) => (
@@ -606,8 +721,15 @@ export default function ProductionControlPage() {
             </label>
           </div>
         </div>
+        <div className="flex items-center gap-2 px-5 pt-5 text-sm text-slate-600 dark:text-slate-300">
+          <label htmlFor="work-orders-page-size">Show</label>
+          <select id="work-orders-page-size" value={ordersPageSize} onChange={(event) => { setOrdersPageSize(Number(event.target.value)); setOrdersPage(1); }} className="h-9 rounded-md border border-slate-300 bg-white px-2 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
+            {[10, 25, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}
+          </select>
+          <span>rows</span>
+        </div>
         <div className="hidden overflow-x-auto p-5 md:block">
-          <table className="w-full min-w-[760px] border-separate border-spacing-0 text-left">
+          <table className="production-table workstation-orders-table w-full min-w-[760px] border-separate border-spacing-0 text-left">
             <thead className="text-[11px] uppercase tracking-wider text-white">
               <tr>
                 <th className="rounded-l-lg bg-[#0799c9] px-5 py-3">Lot No / Order Number</th>
@@ -617,8 +739,8 @@ export default function ProductionControlPage() {
                 <th className="rounded-r-lg bg-[#0799c9] px-5 py-3 text-right">Action</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {visibleOrders.map((order) => {
+            <tbody className="[&_td]:border-b [&_td]:border-slate-200 dark:[&_td]:border-slate-700">
+              {pagedOrders.map((order) => {
                 const selectedRow = selectedId === order.id;
                 return (
                   <tr
@@ -641,9 +763,7 @@ export default function ProductionControlPage() {
                     </td>
                     <td className="px-4 py-4"><StatusBadge status={order.status} /></td>
                     <td className="px-5 py-4 text-right">
-                      <button className="h-9 rounded-md border border-slate-200 px-3 text-xs font-bold text-slate-700 hover:border-[#0799c9] hover:text-[#0799c9] dark:border-slate-700 dark:text-slate-200" onClick={(event) => { event.stopPropagation(); openDetail(order.id); }} type="button">
-                        Detail
-                      </button>
+                      <DetailActionButton onClick={(event) => { event.stopPropagation(); openDetail(order.id); }} />
                     </td>
                   </tr>
                 );
@@ -653,7 +773,7 @@ export default function ProductionControlPage() {
           {!visibleOrders.length ? <p className="px-5 py-12 text-center text-sm text-slate-400 dark:text-slate-200">No work orders found for the selected status.</p> : null}
         </div>
         <div className="space-y-3 p-4 md:hidden">
-          {visibleOrders.map((order) => {
+          {pagedOrders.map((order) => {
             const selectedRow = selectedId === order.id;
             return (
               <article
@@ -684,39 +804,41 @@ export default function ProductionControlPage() {
                     </div>
                   </dl>
                 </button>
-                <button
-                  className="mt-4 h-9 w-full rounded-md border border-slate-200 px-3 text-xs font-bold text-slate-700 hover:border-[#0799c9] hover:text-[#0799c9] dark:border-slate-700 dark:text-slate-200"
-                  onClick={() => openDetail(order.id)}
-                  type="button"
-                >
-                  Detail
-                </button>
+                <DetailActionButton className="mt-4 w-full" onClick={() => openDetail(order.id)} />
               </article>
             );
           })}
           {!visibleOrders.length ? <p className="px-5 py-12 text-center text-sm text-slate-400 dark:text-slate-200">No work orders found for the selected status.</p> : null}
         </div>
+        <div className="flex flex-col gap-3 border-t border-slate-100 px-5 py-4 text-sm text-slate-500 dark:border-slate-800 dark:text-slate-400 sm:flex-row sm:items-center sm:justify-between">
+          <span>Showing {visibleOrders.length ? ordersStart + 1 : 0}–{Math.min(ordersStart + ordersPageSize, visibleOrders.length)} of {visibleOrders.length} work orders</span>
+          <nav aria-label="Work orders pagination" className="flex items-center gap-2">
+            <button type="button" disabled={currentOrdersPage === 1} onClick={() => setOrdersPage(currentOrdersPage - 1)} className="h-9 rounded-md border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">Previous</button>
+            <span className="px-2 text-xs font-semibold" aria-live="polite">{currentOrdersPage} / {ordersTotalPages}</span>
+            <button type="button" disabled={currentOrdersPage === ordersTotalPages} onClick={() => setOrdersPage(currentOrdersPage + 1)} className="h-9 rounded-md border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">Next</button>
+          </nav>
+        </div>
       </section>
 
       {detailOpen && selected ? (
-        <div className="fixed inset-0 z-[100000] flex items-center justify-center bg-slate-950/50 p-6">
-          <section className="flex max-h-[calc(100vh-3rem)] min-h-0 w-full max-w-6xl flex-col overflow-hidden rounded-lg border border-[#0799c9] bg-white shadow-xl dark:border-[#0799c9] dark:bg-slate-900">
-            <div className="flex shrink-0 flex-col gap-1.5 bg-[#0799c9] px-4 py-2.5 text-white sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <h2 className="text-xs font-bold text-white">Control {selected.order_number}</h2>
-                <p className="mt-0.5 text-[10px] font-semibold text-cyan-50">{selected.lot_no || "-"}</p>
+        <div className="fixed inset-0 z-[100000] flex items-center justify-center bg-slate-950/50 p-3 sm:p-6">
+          <section className="flex max-h-[calc(100dvh-1.5rem)] min-h-0 w-full max-w-6xl flex-col overflow-hidden rounded-lg border border-[#0799c9] bg-white shadow-xl dark:border-[#0799c9] dark:bg-slate-900 sm:max-h-[calc(100dvh-3rem)]">
+            <div className="flex shrink-0 items-center justify-between gap-3 bg-[#0799c9] px-4 py-3 text-white">
+              <div className="min-w-0">
+                <h2 className="break-words text-sm font-bold text-white">Control {selected.order_number}</h2>
+                <p className="mt-0.5 break-words text-xs font-semibold text-cyan-50">{selected.lot_no || "-"}</p>
               </div>
-              <button className="flex h-6 w-6 items-center justify-center rounded-md text-[11px] font-black text-white/80 hover:bg-white/15 hover:text-white" onClick={() => setDetailOpen(false)} type="button" aria-label="Close detail">
+              <button className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-sm font-bold text-white/80 hover:bg-white/15 hover:text-white" onClick={() => setDetailOpen(false)} type="button" aria-label="Close detail">
                 X
               </button>
             </div>
 
-            <div className="min-h-0 space-y-4 overflow-y-auto overscroll-contain p-5">
-            <div className={`rounded-md px-4 py-6 text-center ring-1 ring-inset ${statusStyles[selected.status]}`}>
-              <p className="text-2xl font-black uppercase">{statusText(selected.status)}</p>
+            <div className="min-h-0 space-y-4 overflow-y-auto overscroll-contain p-4 sm:p-5">
+            <div className={`rounded-md px-4 py-4 text-center ring-1 ring-inset ${statusStyles[selected.status]}`}>
+              <p className="text-xl font-black uppercase sm:text-2xl">{statusText(selected.status)}</p>
             </div>
 
-            <div className="grid gap-4 xl:grid-cols-[1.25fr_1fr]">
+            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-[1.25fr_1fr]">
             <div className="rounded-md border border-slate-200 p-4 dark:border-slate-700">
               <p className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">Detail Work Order</p>
               <div className="mt-4 grid gap-4 text-sm sm:grid-cols-2 xl:grid-cols-3">
@@ -732,6 +854,7 @@ export default function ProductionControlPage() {
                   <p className="text-xs text-slate-400 dark:text-slate-300">Area</p>
                   <p className="mt-1 font-black text-slate-900 dark:text-white">{selected.line_name || "-"}</p>
                 </div>
+                <div><p className="text-xs text-slate-400 dark:text-slate-300">Group</p><p className="mt-1 font-black text-slate-900 dark:text-white">{selected.group_code || "-"}</p></div>
                 <div>
                   <p className="text-xs text-slate-400 dark:text-slate-300">Work Shift</p>
                   <p className="mt-1 font-black text-slate-900 dark:text-white">{[selected.work_shift_name, selected.work_shift_type].filter(Boolean).join(" / ") || "-"}</p>
@@ -766,7 +889,7 @@ export default function ProductionControlPage() {
             </div>
           </div>
 
-            <div className="mt-5 grid gap-4 lg:grid-cols-[1fr_1fr_1.2fr]">
+            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-[1fr_1fr_1.2fr]">
           <div className="rounded-md border border-slate-200 p-4 dark:border-slate-700">
             <p className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">Active Operator</p>
             <div className="mt-3 space-y-2">
@@ -808,18 +931,18 @@ export default function ProductionControlPage() {
 
           <div className="rounded-md border border-slate-200 p-4 dark:border-slate-700">
             <p className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">Action</p>
-            <div className="mt-4 grid max-w-sm grid-cols-2 gap-3">
+            <div className="mt-4 grid grid-cols-2 gap-3">
               <button
                 aria-disabled={!canStart || busy}
                 className={`col-span-2 h-10 rounded-md border text-xs font-bold transition ${canStart ? "border-[#2563EB] bg-[#2563EB] text-white hover:bg-[#1D4ED8]" : "cursor-not-allowed border-slate-300 bg-slate-100 text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-500"} disabled:opacity-100`}
                 disabled={busy}
                 onClick={() => {
                   if (showBlockedAction(startBlockedReason())) return;
-                  void action("start", { line_master_id: Number(selectedAreaMasterId) }, "Start timestamp saved.");
+                  void action("start", { line_master_id: Number(selectedAreaMasterId), group_id: Number(selectedGroupId) }, "Start timestamp saved.");
                 }}
                 type="button"
               >
-                Start Order
+                {selected?.status === "REMAINING" ? "Resume Order" : "Start Order"}
               </button>
               <button
                 aria-disabled={!canFinish || busy}
@@ -845,11 +968,12 @@ export default function ProductionControlPage() {
               >
                 Cancel Finish
               </button>
+              <button className="col-span-2 h-10 rounded-md bg-orange-600 text-xs font-bold text-white hover:bg-orange-700 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400" disabled={busy || !canFinish} onClick={() => setRemainingModalOpen(true)} type="button">Remaining</button>
             </div>
           </div>
           </div>
 
-          <div className="rounded-md border border-slate-200 p-4 dark:border-slate-700">
+          <div className="rounded-md border border-slate-200 p-4 dark:border-slate-700 md:col-span-2 xl:col-span-1">
             <p className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">Actual</p>
             <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
               <div>

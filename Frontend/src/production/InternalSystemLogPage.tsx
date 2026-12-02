@@ -1,5 +1,7 @@
 "use client";
 
+import PaginatedTable from "./PaginatedTable";
+
 import { useEffect, useState } from "react";
 import { useToast } from "@/context/ToastContext";
 import { apiGet } from "@/lib/api";
@@ -12,6 +14,21 @@ function formatWeight(value?: number | null) {
 
 function formatActivity(value: string) {
   return value.replaceAll("_", " ");
+}
+
+function activityStyle(value: string) {
+  switch (value) {
+    case "WORK_COMPLETE": return "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300";
+    case "WORK_REMAINING":
+    case "WORK_HOLD": return "bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300";
+    case "WORK_START":
+    case "WORK_RESUME": return "bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300";
+    case "FINISH_CANCELLED":
+    case "OPERATOR_REMOVE": return "bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300";
+    case "PIC_SCAN":
+    case "CUTTING_LIST_SCAN": return "bg-cyan-50 text-cyan-700 dark:bg-cyan-500/15 dark:text-cyan-300";
+    default: return "bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200";
+  }
 }
 
 export default function InternalSystemLogPage() {
@@ -55,7 +72,7 @@ export default function InternalSystemLogPage() {
         </div>
 
         <div className="overflow-x-auto p-5">
-          <table className="w-full min-w-[1200px] border-separate border-spacing-0 text-left">
+          <PaginatedTable><table className="production-table w-full min-w-[1200px] border-separate border-spacing-0 text-left">
             <thead className="text-[11px] uppercase tracking-wider text-white">
               <tr>
                 <th className="rounded-l-lg bg-[#0799c9] px-5 py-3">Time</th>
@@ -68,12 +85,12 @@ export default function InternalSystemLogPage() {
                 <th className="rounded-r-lg bg-[#0799c9] px-5 py-3">Detail</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+            <tbody className="[&_td]:border-b [&_td]:border-slate-200 dark:[&_td]:border-slate-700">
               {logs.map((item) => (
                 <tr className="text-sm hover:bg-slate-50 dark:hover:bg-slate-800/50" key={item.id}>
                   <td className="px-5 py-4 text-xs font-semibold text-slate-500 dark:text-slate-300">{formatDateTime(item.created_at)}</td>
                   <td className="px-4 py-4">
-                    <span className="w-fit rounded-full bg-cyan-50 px-2.5 py-1 text-[11px] font-bold text-cyan-700 dark:bg-cyan-500/10 dark:text-cyan-300">
+                    <span className={`inline-flex w-fit whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-bold ${activityStyle(item.activity_type)}`}>
                       {formatActivity(item.activity_type)}
                     </span>
                   </td>
@@ -89,7 +106,7 @@ export default function InternalSystemLogPage() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></PaginatedTable>
 
           {!logs.length ? (
             <div className="flex min-h-48 items-center justify-center px-5 py-10 text-center">

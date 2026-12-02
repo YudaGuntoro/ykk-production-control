@@ -35,13 +35,17 @@ public class ProductionControlController : ApiControllerBase
     }
 
     [HttpGet("dashboard")]
-    public async Task<IActionResult> Dashboard([FromQuery] DateTime? date)
+    public async Task<IActionResult> Dashboard([FromQuery] DateTime? date, [FromQuery] DateTime? startDate, [FromQuery] DateTime? endDate, [FromQuery] int? areaId)
     {
         try
         {
-            var selectedDate = (date ?? DateTime.Today).Date;
-            var nextDate = selectedDate.AddDays(1);
+            var selectedDate = (startDate ?? date ?? DateTime.Today).Date;
+            var lastDate = (endDate ?? date ?? selectedDate).Date;
+            if (lastDate < selectedDate) return BadRequest("End date must be on or after start date.");
+            if (areaId.HasValue && areaId.Value != -1 && areaId.Value <= 0) return BadRequest("Invalid area.");
+            var nextDate = lastDate.AddDays(1);
             var ordersForDate = await WorkOrderQuery()
+                .Where(x => !areaId.HasValue || (areaId == -1 ? x.AreaMasterId == null : x.AreaMasterId == areaId))
                 .Where(x =>
                     (x.PlanDate >= selectedDate && x.PlanDate < nextDate) ||
                     (x.CreatedAt >= selectedDate && x.CreatedAt < nextDate) ||
@@ -51,11 +55,11 @@ public class ProductionControlController : ApiControllerBase
                 .OrderBy(x => x.LineCode)
                 .ThenBy(x => x.OrderNumber)
                 .ToListAsync();
-            var latestOrders = await WorkOrderQuery()
+            var latestOrders = ordersForDate
                 .OrderByDescending(x => x.UpdatedAt)
                 .ThenByDescending(x => x.Id)
                 .Take(50)
-                .ToListAsync();
+                .ToList();
 
             var completedOrders = ordersForDate
                 .Where(x => x.CompletedAt.HasValue &&
@@ -63,14 +67,18 @@ public class ProductionControlController : ApiControllerBase
                     x.CompletedAt.Value < nextDate)
                 .ToList();
             var actualQty = completedOrders.Sum(x => x.ActualQty);
-            var dailyShiftOutputs = await GetDailyShiftOutputs(selectedDate);
+            var dailyShiftOutputs = startDate.HasValue || endDate.HasValue
+                ? await GetDailyShiftOutputsForDates(Enumerable.Range(0, (lastDate - selectedDate).Days + 1).Select(day => selectedDate.AddDays(day)).ToList(), areaId)
+                : await GetDailyShiftOutputsForDates(GetPreviousWorkDates(selectedDate, 5), areaId);
 
             return ApiOk(new ProductionDashboardSummary
             {
                 TotalWorkOrders = ordersForDate.Count,
                 WaitingWorkOrders = ordersForDate.Count(x => x.Status == ProductionWorkOrderStatus.WAITING),
                 RunningWorkOrders = ordersForDate.Count(x => x.Status == ProductionWorkOrderStatus.IN_PROGRESS),
+                RemainingWorkOrders = ordersForDate.Count(x => x.Status == ProductionWorkOrderStatus.REMAINING),
                 CompletedWorkOrders = completedOrders.Count,
+                TotalWeight = completedOrders.Sum(x => x.ReleaseProductionOrderDetail?.Weight ?? 0m),
                 ActualQty = actualQty,
                 RejectQty = completedOrders.Sum(x => x.RejectQty),
                 WorkOrders = latestOrders.Select(ToDashboardResponse).ToList(),
@@ -631,10 +639,14 @@ public class ProductionControlController : ApiControllerBase
                 throw new InvalidOperationException("Work order is already in progress.");
             }
 
+            var groupId = request?.GroupId;
+            if (!groupId.HasValue) throw new ArgumentException("Pilih group sebelum Start Order.");
+            if (order.Status == ProductionWorkOrderStatus.REMAINING && order.GroupId.HasValue && order.GroupId != groupId)
+                throw new InvalidOperationException("Resume this work order using its original group.");
             var activeOperators = await _db.ProductionActiveOperators
                 .Include(x => x.PicCard)
                 .Include(x => x.ShiftMaster)
-                .Where(x => x.IsActive)
+                .Where(x => x.IsActive && x.GroupId == groupId)
                 .OrderBy(x => x.ScannedAt)
                 .ToListAsync();
             if (activeOperators.Count == 0)
@@ -655,6 +667,13 @@ public class ProductionControlController : ApiControllerBase
                 throw new InvalidOperationException("Area tidak ditemukan atau sudah tidak aktif.");
             }
 
+            var group = await _db.ProductionGroups.AsNoTracking().FirstOrDefaultAsync(x => x.Id == groupId && x.IsActive && x.AreaMasterId == line.Id);
+            if (group is null) throw new InvalidOperationException("Group does not belong to the selected area or is inactive.");
+            if (currentShift is null) throw new InvalidOperationException("No active shift is scheduled at this time.");
+            var shiftDate = currentShift.StartSchedule > currentShift.FinishSchedule && DateTime.Now.TimeOfDay < currentShift.FinishSchedule ? DateTime.Today.AddDays(-1) : DateTime.Today;
+            if (group.ActiveShiftKey != $"{currentShift.Id}:{shiftDate:yyyy-MM-dd}") throw new InvalidOperationException("Activate the group for the current shift before starting.");
+
+            var resuming = order.Status == ProductionWorkOrderStatus.REMAINING;
             var startedAt = order.StartedAt ?? DateTime.Now;
             SyncActiveOperatorsToWorkOrder(order, activeOperators, currentShift);
 
@@ -662,13 +681,17 @@ public class ProductionControlController : ApiControllerBase
             order.StartedAt = startedAt;
             order.ShiftMasterId = currentShift?.Id;
             order.AreaMasterId = line.Id;
+            order.GroupId = groupId;
             order.AreaMaster = line;
             order.UpdatedAt = DateTime.Now;
-            await ReplaceOperatorSnapshots(
-                order.Id,
-                ProductionOperatorSnapshotType.START,
-                CreateSnapshotsFromActiveOperators(order.Id, ProductionOperatorSnapshotType.START, activeOperators, currentShift, startedAt));
-            AddLog(order.Id, ProductionActivityType.WORK_START, $"Production work started at {line.AreaName}");
+            if (!resuming)
+            {
+                await ReplaceOperatorSnapshots(
+                    order.Id,
+                    ProductionOperatorSnapshotType.START,
+                    CreateSnapshotsFromActiveOperators(order.Id, ProductionOperatorSnapshotType.START, activeOperators, currentShift, startedAt));
+            }
+            AddLog(order.Id, resuming ? ProductionActivityType.WORK_RESUME : ProductionActivityType.WORK_START, $"Production work {(resuming ? "resumed" : "started")} at {line.AreaName}");
             await _db.SaveChangesAsync();
             await ReloadWorkOrder(order);
             return ApiOk(ToResponse(order), "Work order started.");
@@ -789,6 +812,26 @@ public class ProductionControlController : ApiControllerBase
         {
             return ApiBadRequest(ex);
         }
+    }
+
+    [HttpPost("work-orders/{id:int}/remaining")]
+    public async Task<IActionResult> MarkRemaining(int id, [FromBody] UpdateProductionRequest? request)
+    {
+        try
+        {
+            var reason = request?.Remarks?.Trim();
+            if (string.IsNullOrWhiteSpace(reason)) throw new InvalidOperationException("Reason is required.");
+            var order = await FindWorkOrder(id);
+            if (order is null) return ApiNotFound("Work order was not found.");
+            if (order.Status != ProductionWorkOrderStatus.IN_PROGRESS)
+                throw new InvalidOperationException("Only an in-progress work order can be marked as remaining.");
+            order.Status = ProductionWorkOrderStatus.REMAINING;
+            order.UpdatedAt = DateTime.Now;
+            AddLog(order.Id, ProductionActivityType.WORK_REMAINING, reason);
+            await _db.SaveChangesAsync();
+            return ApiOk(ToResponse(order), "Work order marked as remaining.");
+        }
+        catch (Exception ex) { return ApiBadRequest(ex); }
     }
 
     [HttpPost("work-orders/{id:int}/cancel-finish")]
@@ -1051,12 +1094,89 @@ public class ProductionControlController : ApiControllerBase
         }
     }
 
+    [HttpPost("groups/{groupId:int}/activate")]
+    public async Task<IActionResult> ActivateGroup(int groupId)
+    {
+        try
+        {
+            var now = DateTime.Now;
+            var shift = await GetCurrentShift(now);
+            if (shift is null) throw new InvalidOperationException("No active shift is scheduled at this time.");
+            var shiftDate = shift.StartSchedule > shift.FinishSchedule && now.TimeOfDay < shift.FinishSchedule ? now.Date.AddDays(-1) : now.Date;
+            var shiftKey = $"{shift.Id}:{shiftDate:yyyy-MM-dd}";
+            await using var transaction = await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
+            var group = await _db.ProductionGroups.FromSqlInterpolated($"SELECT * FROM production_groups WHERE id = {groupId} FOR UPDATE")
+                .FirstOrDefaultAsync();
+            if (group is null || !group.IsActive) throw new InvalidOperationException("Group is not active or was not found.");
+            if (group.ActiveShiftKey != shiftKey)
+            {
+                var current = await _db.ProductionActiveOperators.Where(x => x.GroupId == groupId && x.IsActive).ToListAsync();
+                foreach (var item in current) { item.IsActive = false; item.RemovedAt = now; item.UpdatedAt = now; }
+                var memberIds = await _db.ProductionGroupMembers.Where(x => x.GroupId == groupId && x.PicCard != null && x.PicCard.IsActive).Select(x => x.PicCardId).ToListAsync();
+                foreach (var memberId in memberIds.OrderBy(x => x))
+                    await _db.PicCards.FromSqlInterpolated($"SELECT * FROM operator_master WHERE Id = {memberId} FOR UPDATE").AsNoTracking().ToListAsync();
+                var otherGroupMemberIds = await _db.ProductionActiveOperators.Where(x => x.IsActive && x.GroupId != null && x.GroupId != groupId && memberIds.Contains(x.PicCardId) && _db.ProductionGroups.Any(g => g.Id == x.GroupId && g.ActiveShiftKey == shiftKey)).Select(x => x.PicCardId).ToListAsync();
+                if (otherGroupMemberIds.Count > 0) throw new InvalidOperationException("A default operator is already active in another group. Remove the operator from the other group first.");
+                var running = await _db.ProductionWorkOrders.Include(x => x.Operators).ThenInclude(x => x.PicCard).Where(x => x.GroupId == groupId && x.StatusMasterId == 2).ToListAsync();
+                var memberNames = await _db.PicCards.Where(x => memberIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.EmployeeNo + " - " + x.FullName);
+                foreach (var order in running)
+                {
+                    foreach (var oldOperator in order.Operators.Where(x => x.IsActive))
+                    {
+                        oldOperator.IsActive = false; oldOperator.RemovedAt = now;
+                        AddLog(order.Id, ProductionActivityType.OPERATOR_REMOVE, $"Operator {oldOperator.PicCard?.EmployeeNo} - {oldOperator.PicCard?.FullName} left group {group.GroupCode} at shift change");
+                    }
+                }
+                foreach (var memberId in memberIds)
+                {
+                    var entry = new ProductionActiveOperator { GroupId = groupId, PicCardId = memberId, ShiftMasterId = shift.Id, IsActive = true, ScannedAt = now, CreatedAt = now, UpdatedAt = now };
+                    _db.ProductionActiveOperators.Add(entry);
+                    foreach (var order in running)
+                    {
+                        order.Operators.Add(new ProductionWorkOrderOperator { PicCardId = memberId, ProductionActiveOperator = entry, ShiftMasterId = shift.Id, IsActive = true, ScannedAt = now });
+                        AddLog(order.Id, ProductionActivityType.PIC_SCAN, $"Operator {memberNames[memberId]} joined group {group.GroupCode} at shift change");
+                    }
+                }
+                group.ActiveShiftKey = shiftKey;
+                await _db.SaveChangesAsync();
+            }
+            await transaction.CommitAsync();
+            var operators = await ActiveOperatorQuery().Where(x => x.GroupId == groupId).ToListAsync();
+            return ApiOk(ToActiveOperatorSummary(operators, shift));
+        }
+        catch (Exception ex) { return ApiBadRequest(ex); }
+    }
+
     [HttpGet("active-operators")]
-    public async Task<IActionResult> ActiveOperators()
+    public async Task<IActionResult> ActiveOperators([FromQuery] int? groupId)
     {
         var currentShift = await GetCurrentShift();
-        var activeOperators = await ActiveOperatorQuery().ToListAsync();
+        var activeOperators = await ActiveOperatorQuery().Where(x => x.GroupId == groupId).ToListAsync();
         return ApiOk(ToActiveOperatorSummary(activeOperators, currentShift));
+    }
+
+    [HttpPost("active-operators/preview")]
+    public async Task<IActionResult> PreviewActiveOperator([FromBody] ScanPicRequest request)
+    {
+        try
+        {
+            if (!request.GroupId.HasValue) throw new ArgumentException("Select an active group first.");
+            var group = await _db.ProductionGroups.AsNoTracking().Include(x => x.AreaMaster)
+                .FirstOrDefaultAsync(x => x.Id == request.GroupId && x.IsActive && x.AreaMaster != null && x.AreaMaster.IsActive);
+            if (group is null) return ApiNotFound("Active group was not found.");
+            var pic = await FindActivePicCard(request.CardUid);
+            if (pic is null) return ApiNotFound("Operator is not registered or the card is inactive.");
+            if (await _db.ProductionActiveOperators.AnyAsync(x => x.GroupId == group.Id && x.PicCardId == pic.Id && x.IsActive))
+                throw new InvalidOperationException("Operator is already active in this group.");
+            var orders = await _db.ProductionWorkOrders.AsNoTracking().Include(x => x.ReleaseProductionOrderDetail)
+                .Where(x => x.GroupId == group.Id && x.StatusMasterId == 2)
+                .OrderBy(x => x.OrderNumber)
+                .Select(x => new { id = x.Id, order_number = x.OrderNumber, lot_no = x.ReleaseProductionOrderDetail != null ? x.ReleaseProductionOrderDetail.LotNo : null })
+                .ToListAsync();
+            return ApiOk(new { group_id = group.Id, group_code = group.GroupCode, area_name = group.AreaMaster!.AreaName,
+                operator_id = pic.Id, employee_no = pic.EmployeeNo, full_name = pic.FullName, department = pic.Department, work_orders = orders });
+        }
+        catch (Exception ex) { return ApiBadRequest(ex); }
     }
 
     [HttpPost("active-operators/scan")]
@@ -1064,6 +1184,9 @@ public class ProductionControlController : ApiControllerBase
     {
         try
         {
+            await using var transaction = await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
+            if (!request.GroupId.HasValue || !await _db.ProductionGroups.AnyAsync(x => x.Id == request.GroupId && x.IsActive))
+                throw new ArgumentException("Select an active group first.");
             var operatorCode = NormalizeText(request.CardUid);
             if (operatorCode is null)
             {
@@ -1076,16 +1199,28 @@ public class ProductionControlController : ApiControllerBase
                 return ApiNotFound("PIC is not registered or the card is inactive.");
             }
 
+            await _db.PicCards.FromSqlInterpolated($"SELECT * FROM operator_master WHERE Id = {pic.Id} FOR UPDATE").AsNoTracking().ToListAsync();
+
             var now = DateTime.Now;
             var currentShift = await GetCurrentShift(now);
+            if (currentShift is null) throw new InvalidOperationException("No active shift is scheduled at this time.");
+            var currentShiftDate = currentShift.StartSchedule > currentShift.FinishSchedule && now.TimeOfDay < currentShift.FinishSchedule ? now.Date.AddDays(-1) : now.Date;
+            var currentShiftKey = $"{currentShift.Id}:{currentShiftDate:yyyy-MM-dd}";
+            if (!await _db.ProductionGroups.AnyAsync(x => x.Id == request.GroupId && x.ActiveShiftKey == currentShiftKey))
+                throw new InvalidOperationException("Activate the group for the current shift before scanning operators.");
+            if (await _db.ProductionActiveOperators.AnyAsync(x => x.PicCardId == pic.Id && x.IsActive && x.GroupId != null && x.GroupId != request.GroupId && _db.ProductionGroups.Any(g => g.Id == x.GroupId && g.ActiveShiftKey == currentShiftKey)))
+                throw new InvalidOperationException("Operator is already active in another group.");
             var activeOperator = await _db.ProductionActiveOperators
-                .FirstOrDefaultAsync(x => x.PicCardId == pic.Id && x.IsActive);
+                .FirstOrDefaultAsync(x => x.PicCardId == pic.Id && x.IsActive && x.GroupId == request.GroupId);
+            if (request.RequireNew && activeOperator is not null)
+                throw new InvalidOperationException("Operator is already active in this group.");
 
             if (activeOperator is null)
             {
                 activeOperator = new ProductionActiveOperator
                 {
                     PicCardId = pic.Id,
+                    GroupId = request.GroupId,
                     ShiftMasterId = currentShift?.Id,
                     IsActive = true,
                     ScannedAt = now,
@@ -1105,7 +1240,21 @@ public class ProductionControlController : ApiControllerBase
             pic.LastScannedAt = now;
             await _db.SaveChangesAsync();
 
-            var activeOperators = await ActiveOperatorQuery().ToListAsync();
+            var groupCode = await _db.ProductionGroups.Where(x => x.Id == request.GroupId).Select(x => x.GroupCode).FirstAsync();
+            var runningOrders = await _db.ProductionWorkOrders.Include(x => x.Operators).Where(x => x.GroupId == request.GroupId && x.StatusMasterId == 2).ToListAsync();
+            if (request.ExpectedWorkOrderIds is not null && !runningOrders.Select(x => x.Id).OrderBy(x => x).SequenceEqual(request.ExpectedWorkOrderIds.Distinct().OrderBy(x => x)))
+                throw new InvalidOperationException("Daftar WO berubah. Periksa kembali sebelum konfirmasi.");
+            foreach (var runningOrder in runningOrders)
+            {
+                if (runningOrder.Operators.Any(x => x.PicCardId == pic.Id && x.IsActive)) continue;
+                runningOrder.Operators.Add(new ProductionWorkOrderOperator { PicCardId = pic.Id, ProductionActiveOperatorId = activeOperator.Id, ShiftMasterId = currentShift?.Id, IsActive = true, ScannedAt = now });
+                AddLog(runningOrder.Id, ProductionActivityType.PIC_SCAN, $"Operator {pic.EmployeeNo} - {pic.FullName} joined group {groupCode}");
+            }
+            await _db.SaveChangesAsync();
+
+            await transaction.CommitAsync();
+
+            var activeOperators = await ActiveOperatorQuery().Where(x => x.GroupId == request.GroupId).ToListAsync();
             return ApiOk(ToActiveOperatorSummary(activeOperators, currentShift), "Operator is active.");
         }
         catch (Exception ex)
@@ -1119,7 +1268,7 @@ public class ProductionControlController : ApiControllerBase
     {
         try
         {
-            var activeOperator = await _db.ProductionActiveOperators
+            var activeOperator = await _db.ProductionActiveOperators.Include(x => x.PicCard)
                 .FirstOrDefaultAsync(x => x.Id == id && x.IsActive);
             if (activeOperator is null)
             {
@@ -1129,10 +1278,13 @@ public class ProductionControlController : ApiControllerBase
             activeOperator.IsActive = false;
             activeOperator.RemovedAt = DateTime.Now;
             activeOperator.UpdatedAt = DateTime.Now;
+            var activeOrderOperators = await _db.ProductionWorkOrderOperators.Include(x => x.ProductionWorkOrder).Where(x => x.ProductionWorkOrder != null && x.ProductionWorkOrder.GroupId == activeOperator.GroupId && x.ProductionWorkOrder.StatusMasterId == 2 && x.PicCardId == activeOperator.PicCardId && x.IsActive).ToListAsync();
+            var groupCode = await _db.ProductionGroups.Where(x => x.Id == activeOperator.GroupId).Select(x => x.GroupCode).FirstOrDefaultAsync();
+            foreach (var item in activeOrderOperators) { item.IsActive = false; item.RemovedAt = activeOperator.RemovedAt; AddLog(item.ProductionWorkOrderId, ProductionActivityType.OPERATOR_REMOVE, $"Operator {activeOperator.PicCard?.EmployeeNo} - {activeOperator.PicCard?.FullName} left group {groupCode ?? "-"}"); }
             await _db.SaveChangesAsync();
 
             var currentShift = await GetCurrentShift();
-            var activeOperators = await ActiveOperatorQuery().ToListAsync();
+            var activeOperators = await ActiveOperatorQuery().Where(x => x.GroupId == activeOperator.GroupId).ToListAsync();
             return ApiOk(ToActiveOperatorSummary(activeOperators, currentShift), "Operator removed from active list.");
         }
         catch (Exception ex)
@@ -1142,13 +1294,14 @@ public class ProductionControlController : ApiControllerBase
     }
 
     [HttpPost("active-operators/remove-all")]
-    public async Task<IActionResult> RemoveAllActiveOperators()
+    public async Task<IActionResult> RemoveAllActiveOperators([FromQuery] int? groupId)
     {
         try
         {
+            if (!groupId.HasValue) throw new ArgumentException("Select a group first.");
             var now = DateTime.Now;
             var activeOperators = await _db.ProductionActiveOperators
-                .Where(x => x.IsActive)
+                .Where(x => x.IsActive && x.GroupId == groupId)
                 .ToListAsync();
 
             foreach (var activeOperator in activeOperators)
@@ -1157,6 +1310,10 @@ public class ProductionControlController : ApiControllerBase
                 activeOperator.RemovedAt = now;
                 activeOperator.UpdatedAt = now;
             }
+
+            var activeOrderOperators = await _db.ProductionWorkOrderOperators.Include(x => x.ProductionWorkOrder).Include(x => x.PicCard).Where(x => x.ProductionWorkOrder != null && x.ProductionWorkOrder.GroupId == groupId && x.ProductionWorkOrder.StatusMasterId == 2 && x.IsActive).ToListAsync();
+            var groupCode = await _db.ProductionGroups.Where(x => x.Id == groupId).Select(x => x.GroupCode).FirstOrDefaultAsync();
+            foreach (var item in activeOrderOperators) { item.IsActive = false; item.RemovedAt = now; AddLog(item.ProductionWorkOrderId, ProductionActivityType.OPERATOR_REMOVE, $"Operator {item.PicCard?.EmployeeNo} - {item.PicCard?.FullName} left group {groupCode ?? "-"}"); }
 
             await _db.SaveChangesAsync();
             var currentShift = await GetCurrentShift(now);
@@ -1491,6 +1648,48 @@ public class ProductionControlController : ApiControllerBase
         }
     }
 
+    [HttpGet("remaining-history")]
+    public async Task<IActionResult> RemainingHistory([FromQuery] DateTime? startDate, [FromQuery] DateTime? endDate, [FromQuery] string? search, [FromQuery] ProductionWorkOrderStatus? status)
+    {
+        if (startDate.HasValue && endDate.HasValue && startDate.Value.Date > endDate.Value.Date)
+            return BadRequest("End date must be on or after start date.");
+        var logs = await RemainingHistoryQuery(startDate, endDate, search, status).ToListAsync();
+        return ApiOk(logs.Select(x => new {
+            id = x.Id, order_number = x.ProductionWorkOrder!.OrderNumber,
+            lot_no = x.ProductionWorkOrder.ReleaseProductionOrderDetail?.LotNo,
+            project_no = x.ProductionWorkOrder.ReleaseProductionOrderDetail?.ProjectNo,
+            reason = x.Remarks, created_at = x.CreatedAt, username = x.User?.FullName ?? x.User?.Username,
+            current_status = x.ProductionWorkOrder.Status
+        }).ToList());
+    }
+
+    [HttpGet("remaining-history/export")]
+    public async Task<IActionResult> ExportRemainingHistory([FromQuery] DateTime? startDate, [FromQuery] DateTime? endDate, [FromQuery] string? search, [FromQuery] ProductionWorkOrderStatus? status)
+    {
+        if (startDate.HasValue && endDate.HasValue && startDate.Value.Date > endDate.Value.Date)
+            return BadRequest("End date must be on or after start date.");
+        var logs = await RemainingHistoryQuery(startDate, endDate, search, status).ToListAsync();
+        var file = new RemainingHistoryExcelExporter().Export(logs, startDate, endDate, search, status);
+        return File(file, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", $"Remaining-History-{DateTime.Now:yyyyMMdd-HHmm}.xlsx");
+    }
+
+    private IQueryable<ProductionActivityLog> RemainingHistoryQuery(DateTime? startDate, DateTime? endDate, string? search, ProductionWorkOrderStatus? status)
+    {
+        var query = ActivityLogReportQuery().Where(x => x.ActivityType == ProductionActivityType.WORK_REMAINING && x.ProductionWorkOrder != null);
+        if (startDate.HasValue) query = query.Where(x => x.CreatedAt >= startDate.Value.Date);
+        if (endDate.HasValue) query = query.Where(x => x.CreatedAt < endDate.Value.Date.AddDays(1));
+        if (status.HasValue) { var statusId = ProductionStatusMaster.ToId(status.Value); query = query.Where(x => x.ProductionWorkOrder!.StatusMasterId == statusId); }
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim();
+            query = query.Where(x => x.ProductionWorkOrder!.OrderNumber.Contains(term) ||
+                (x.ProductionWorkOrder.ReleaseProductionOrderDetail != null &&
+                 ((x.ProductionWorkOrder.ReleaseProductionOrderDetail.LotNo != null && x.ProductionWorkOrder.ReleaseProductionOrderDetail.LotNo.Contains(term)) ||
+                  (x.ProductionWorkOrder.ReleaseProductionOrderDetail.ProjectNo != null && x.ProductionWorkOrder.ReleaseProductionOrderDetail.ProjectNo.Contains(term)))));
+        }
+        return query.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id);
+    }
+
     [HttpGet("activity-logs")]
     public async Task<IActionResult> ActivityLogs(
         [FromQuery] int? workOrderId,
@@ -1658,6 +1857,7 @@ public class ProductionControlController : ApiControllerBase
 
     private IQueryable<ProductionWorkOrder> WorkOrderQuery() =>
         _db.ProductionWorkOrders.AsNoTracking()
+            .Include(x => x.Group)
             .Include(x => x.ShiftMaster)
             .Include(x => x.AreaMaster)
             .Include(x => x.ReleaseProductionOrderDetail)
@@ -1676,6 +1876,7 @@ public class ProductionControlController : ApiControllerBase
 
     private Task<ProductionWorkOrder?> FindWorkOrder(int id) =>
         _db.ProductionWorkOrders
+            .Include(x => x.Group)
             .Include(x => x.ShiftMaster)
             .Include(x => x.AreaMaster)
             .Include(x => x.ReleaseProductionOrderDetail)
@@ -1694,6 +1895,7 @@ public class ProductionControlController : ApiControllerBase
 
     private async Task ReloadWorkOrder(ProductionWorkOrder order)
     {
+        await _db.Entry(order).Reference(x => x.Group).LoadAsync();
         await _db.Entry(order).Reference(x => x.ShiftMaster).LoadAsync();
         await _db.Entry(order).Reference(x => x.AreaMaster).LoadAsync();
         await _db.Entry(order).Reference(x => x.ReleaseProductionOrderDetail).LoadAsync();
@@ -2401,15 +2603,15 @@ public class ProductionControlController : ApiControllerBase
         detail.UpdatedAt = now;
     }
 
-    private async Task<List<ProductionDailyShiftOutput>> GetDailyShiftOutputs(DateTime selectedDate)
+    private async Task<List<ProductionDailyShiftOutput>> GetDailyShiftOutputsForDates(List<DateTime> workDates, int? areaId)
     {
-        var workDates = GetPreviousWorkDates(selectedDate, 5);
         var startDate = workDates.First();
         var endDate = workDates.Last().AddDays(1);
         var completedStatusId = ProductionStatusMaster.ToId(ProductionWorkOrderStatus.FINISH);
         var completedOrders = await _db.ProductionWorkOrders.AsNoTracking()
             .Include(x => x.ShiftMaster)
-            .Where(x => x.StatusMasterId == completedStatusId &&
+            .Include(x => x.ReleaseProductionOrderDetail)
+            .Where(x => (!areaId.HasValue || (areaId == -1 ? x.AreaMasterId == null : x.AreaMasterId == areaId)) && x.StatusMasterId == completedStatusId &&
                 x.CompletedAt.HasValue &&
                 x.CompletedAt.Value >= startDate &&
                 x.CompletedAt.Value < endDate)
@@ -2427,7 +2629,10 @@ public class ProductionControlController : ApiControllerBase
                 DateLabel = workDate.ToString("dd MMM"),
                 Shift1Count = orders.Count(x => IsShift(x.ShiftMaster, "SHIFT_1")),
                 Shift2Count = orders.Count(x => IsShift(x.ShiftMaster, "SHIFT_2")),
-                Shift3Count = orders.Count(x => IsShift(x.ShiftMaster, "SHIFT_3"))
+                Shift3Count = orders.Count(x => IsShift(x.ShiftMaster, "SHIFT_3")),
+                Shift1Weight = orders.Where(x => IsShift(x.ShiftMaster, "SHIFT_1")).Sum(x => x.ReleaseProductionOrderDetail?.Weight ?? 0m),
+                Shift2Weight = orders.Where(x => IsShift(x.ShiftMaster, "SHIFT_2")).Sum(x => x.ReleaseProductionOrderDetail?.Weight ?? 0m),
+                Shift3Weight = orders.Where(x => IsShift(x.ShiftMaster, "SHIFT_3")).Sum(x => x.ReleaseProductionOrderDetail?.Weight ?? 0m)
             };
         }).ToList();
     }
@@ -2464,7 +2669,7 @@ public class ProductionControlController : ApiControllerBase
 
     private async Task SaveFinishOperatorSnapshots(ProductionWorkOrder order, DateTime completedAt)
     {
-        var activeOperators = await ActiveOperatorQuery().ToListAsync();
+        var activeOperators = await ActiveOperatorQuery().Where(x => x.GroupId == order.GroupId).ToListAsync();
         var snapshots = activeOperators.Count > 0
             ? CreateSnapshotsFromActiveOperators(order.Id, ProductionOperatorSnapshotType.FINISH, activeOperators, order.ShiftMaster, completedAt)
             : CreateSnapshotsFromWorkOrderOperators(order, ProductionOperatorSnapshotType.FINISH, completedAt);
@@ -2734,6 +2939,7 @@ public class ProductionControlController : ApiControllerBase
 
         return new CuttingListResponse
         {
+            GroupCode = order.Group?.GroupCode,
             Id = order.Id,
             LineCode = GetLineDisplay(order),
             PlannedQty = order.TargetQty,
@@ -2746,6 +2952,7 @@ public class ProductionControlController : ApiControllerBase
             Operators = ToOperatorResponses(order, activeOperators),
             StartOperators = startOperators,
             FinishOperators = finishOperators,
+            OperatorHistory = ToOperatorResponses(order, order.Operators.Where(x => x.PicCard is not null).OrderBy(x => x.ScannedAt)),
             LotNo = rpo?.LotNo,
             ProjectNo = rpo?.ProjectNo,
             ProjectName = rpo?.ProjectMaster?.ProjectName,
@@ -2804,7 +3011,8 @@ public class ProductionControlController : ApiControllerBase
                 WorkShiftCode = x.ShiftMaster?.ShiftCode ?? order.ShiftMaster?.ShiftCode,
                 WorkShiftName = x.ShiftMaster?.ShiftName ?? order.ShiftMaster?.ShiftName,
                 WorkShiftType = x.ShiftMaster?.ShiftType ?? order.ShiftMaster?.ShiftType,
-                ScannedAt = x.ScannedAt
+                ScannedAt = x.ScannedAt,
+                RemovedAt = x.RemovedAt
             })
             .ToList();
     }
@@ -2858,6 +3066,8 @@ public class ProductionControlController : ApiControllerBase
         {
             Id = order.Id,
             OrderNumber = order.OrderNumber,
+            GroupId = order.GroupId,
+            GroupCode = order.Group?.GroupCode,
             PicCardId = primaryOperator?.Id,
             PicName = primaryOperator?.FullName,
             EmployeeNo = primaryOperator?.EmployeeNo,

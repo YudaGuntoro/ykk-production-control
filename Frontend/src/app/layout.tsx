@@ -11,6 +11,7 @@ export const metadata: Metadata = {
     template: "%s | Production Control Monitoring System",
   },
   description: "Production Control Monitoring System for PT YKK AP Indonesia",
+  manifest: "/manifest.webmanifest",
   icons: {
     apple: "/icon.png?v=ykk-ap",
     icon: "/icon.png?v=ykk-ap",

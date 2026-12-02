@@ -8,14 +8,16 @@ public enum CuttingListStatus
 {
     WAITING,
     IN_PROGRESS,
-    FINISH
+    FINISH,
+    REMAINING
 }
 
 public enum ProductionWorkOrderStatus
 {
     WAITING,
     IN_PROGRESS,
-    FINISH
+    FINISH,
+    REMAINING
 }
 
 public enum ProductionActivityType
@@ -28,7 +30,8 @@ public enum ProductionActivityType
     WORK_HOLD,
     WORK_RESUME,
     FINISH_CANCELLED,
-    WORK_COMPLETE
+    WORK_COMPLETE,
+    WORK_REMAINING
 }
 
 public enum ProductionOperatorSnapshotType
@@ -46,6 +49,7 @@ public static class ProductionStatusMaster
         CuttingListStatus.WAITING => 1,
         CuttingListStatus.IN_PROGRESS => 2,
         CuttingListStatus.FINISH => 3,
+        CuttingListStatus.REMAINING => 4,
         _ => 1
     };
 
@@ -54,6 +58,7 @@ public static class ProductionStatusMaster
         ProductionWorkOrderStatus.WAITING => 1,
         ProductionWorkOrderStatus.IN_PROGRESS => 2,
         ProductionWorkOrderStatus.FINISH => 3,
+        ProductionWorkOrderStatus.REMAINING => 4,
         _ => 1
     };
 
@@ -62,6 +67,7 @@ public static class ProductionStatusMaster
         1 => CuttingListStatus.WAITING,
         2 => CuttingListStatus.IN_PROGRESS,
         3 => CuttingListStatus.FINISH,
+        4 => CuttingListStatus.REMAINING,
         _ => CuttingListStatus.WAITING
     };
 
@@ -70,6 +76,7 @@ public static class ProductionStatusMaster
         1 => ProductionWorkOrderStatus.WAITING,
         2 => ProductionWorkOrderStatus.IN_PROGRESS,
         3 => ProductionWorkOrderStatus.FINISH,
+        4 => ProductionWorkOrderStatus.REMAINING,
         _ => ProductionWorkOrderStatus.WAITING
     };
 }
@@ -174,6 +181,27 @@ public class AreaMaster
 
     [JsonPropertyName("updated_at")]
     public DateTime UpdatedAt { get; set; } = DateTime.Now;
+}
+
+public class ProductionGroup
+{
+    public int Id { get; set; }
+    public string GroupCode { get; set; } = string.Empty;
+    public string GroupName { get; set; } = string.Empty;
+    public int AreaMasterId { get; set; }
+    public string? Workstation { get; set; }
+    public bool IsActive { get; set; } = true;
+    public string? ActiveShiftKey { get; set; }
+    public AreaMaster? AreaMaster { get; set; }
+    public List<ProductionGroupMember> Members { get; set; } = [];
+}
+
+public class ProductionGroupMember
+{
+    public int Id { get; set; }
+    public int GroupId { get; set; }
+    public int PicCardId { get; set; }
+    public PicCard? PicCard { get; set; }
 }
 
 public class ProjectMaster
@@ -301,6 +329,9 @@ public class CuttingListResponse
     [JsonPropertyName("id")]
     public int Id { get; set; }
 
+    [JsonPropertyName("group_code")]
+    public string? GroupCode { get; set; }
+
     [JsonPropertyName("line_code")]
     public string LineCode { get; set; } = string.Empty;
 
@@ -334,6 +365,9 @@ public class CuttingListResponse
     [JsonPropertyName("finish_operators")]
     public List<ProductionOperatorResponse> FinishOperators { get; set; } = [];
 
+    [JsonPropertyName("operator_history")]
+    public List<ProductionOperatorResponse> OperatorHistory { get; set; } = [];
+
     [JsonPropertyName("lot_no")]
     public string? LotNo { get; set; }
 
@@ -360,6 +394,12 @@ public class ProductionWorkOrder
 
     [JsonPropertyName("line_master_id")]
     public int? AreaMasterId { get; set; }
+
+    public int? GroupId { get; set; }
+
+    [JsonIgnore]
+    public ProductionGroup? Group { get; set; }
+
 
     [JsonPropertyName("line_code")]
     public string LineCode { get; set; } = string.Empty;
@@ -464,6 +504,9 @@ public class ProductionActiveOperator
 {
     [JsonPropertyName("id")]
     public long Id { get; set; }
+
+    public int? GroupId { get; set; }
+
 
     [JsonPropertyName("pic_card_id")]
     public int PicCardId { get; set; }
@@ -573,8 +616,14 @@ public class ProductionDashboardSummary
     [JsonPropertyName("running_work_orders")]
     public int RunningWorkOrders { get; set; }
 
+    [JsonPropertyName("remaining_work_orders")]
+    public int RemainingWorkOrders { get; set; }
+
     [JsonPropertyName("completed_work_orders")]
     public int CompletedWorkOrders { get; set; }
+
+    [JsonPropertyName("total_weight")]
+    public decimal TotalWeight { get; set; }
 
     [JsonPropertyName("actual_qty")]
     public int ActualQty { get; set; }
@@ -608,6 +657,18 @@ public class ProductionDailyShiftOutput
 
     [JsonPropertyName("total_count")]
     public int TotalCount => Shift1Count + Shift2Count + Shift3Count;
+
+    [JsonPropertyName("shift_1_weight")]
+    public decimal Shift1Weight { get; set; }
+
+    [JsonPropertyName("shift_2_weight")]
+    public decimal Shift2Weight { get; set; }
+
+    [JsonPropertyName("shift_3_weight")]
+    public decimal Shift3Weight { get; set; }
+
+    [JsonPropertyName("total_weight")]
+    public decimal TotalWeight => Shift1Weight + Shift2Weight + Shift3Weight;
 }
 
 public class ProductionDashboardWorkOrderResponse
@@ -638,6 +699,13 @@ public class ProductionWorkOrderResponse
 {
     [JsonPropertyName("id")]
     public int Id { get; set; }
+
+    [JsonPropertyName("group_id")]
+    public int? GroupId { get; set; }
+
+    [JsonPropertyName("group_code")]
+    public string? GroupCode { get; set; }
+
 
     [JsonPropertyName("order_number")]
     public string OrderNumber { get; set; } = string.Empty;
@@ -876,12 +944,26 @@ public class StartWorkOrderRequest
 {
     [JsonPropertyName("line_master_id")]
     public int? AreaMasterId { get; set; }
+
+    [JsonPropertyName("group_id")]
+    public int? GroupId { get; set; }
+
 }
 
 public class ScanPicRequest
 {
     [JsonPropertyName("card_uid")]
     public string CardUid { get; set; } = string.Empty;
+
+    [JsonPropertyName("group_id")]
+    public int? GroupId { get; set; }
+
+    [JsonPropertyName("require_new")]
+    public bool RequireNew { get; set; }
+
+    [JsonPropertyName("expected_work_order_ids")]
+    public List<int>? ExpectedWorkOrderIds { get; set; }
+
 }
 
 public class RegisterPicCardRequest
@@ -930,6 +1012,9 @@ public class ProductionOperatorResponse
 
     [JsonPropertyName("scanned_at")]
     public DateTime ScannedAt { get; set; }
+
+    [JsonPropertyName("removed_at")]
+    public DateTime? RemovedAt { get; set; }
 }
 
 public class ProductionActiveOperatorResponse

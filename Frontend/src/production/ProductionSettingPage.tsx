@@ -1,5 +1,7 @@
 "use client";
 
+import PaginatedTable from "./PaginatedTable";
+
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { useToast } from "@/context/ToastContext";
 import { apiGet, apiPost, apiPut, getApiBaseUrl } from "@/lib/api";
@@ -540,7 +542,7 @@ export default function ProductionSettingPage() {
         {previewRows.length > 0 ? (
           <div className="border-t border-slate-100 p-5 dark:border-slate-800">
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[680px] border-separate border-spacing-0 text-left">
+              <PaginatedTable><table className="production-table w-full min-w-[680px] border-separate border-spacing-0 text-left">
                 <thead className="text-[11px] uppercase tracking-wider text-white">
                   <tr>
                     <th className="rounded-l-lg bg-[#0799c9] px-5 py-3">Lot No</th>
@@ -549,7 +551,7 @@ export default function ProductionSettingPage() {
                     <th className="rounded-r-lg bg-[#0799c9] px-4 py-3 text-right">Weight</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                <tbody className="[&_td]:border-b [&_td]:border-slate-200 dark:[&_td]:border-slate-700">
                   {previewRows.map((row, index) => (
                     <tr className="text-sm" key={`${row.lot_no ?? "lot"}-${index}`}>
                       <td className="px-5 py-4 font-bold text-slate-900 dark:text-white">{row.lot_no || "-"}</td>
@@ -559,7 +561,7 @@ export default function ProductionSettingPage() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table></PaginatedTable>
             </div>
           </div>
         ) : null}

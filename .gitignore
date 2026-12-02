@@ -38,6 +38,7 @@ MaintenanceApp/DatabaseMigratorTemp/
 run-*.log
 *.log
 local-mysql/
+local-https/
 
 # OS
 .DS_Store

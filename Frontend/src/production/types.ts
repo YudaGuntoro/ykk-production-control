@@ -1,10 +1,13 @@
 export type ProductionWorkOrderStatus =
   | "WAITING"
   | "IN_PROGRESS"
+  | "REMAINING"
   | "FINISH";
 
 export type ProductionWorkOrder = {
   id: number;
+  group_id?: number | null;
+  group_code?: string | null;
   order_number: string;
   pic_card_id?: number | null;
   pic_name?: string | null;
@@ -43,6 +46,7 @@ export type ProductionOperator = {
   work_shift_name?: string | null;
   work_shift_type?: string | null;
   scanned_at: string;
+  removed_at?: string | null;
 };
 
 export type ProductionActiveOperator = {
@@ -70,7 +74,9 @@ export type ProductionDashboardSummary = {
   total_work_orders: number;
   waiting_work_orders: number;
   running_work_orders: number;
+  remaining_work_orders: number;
   completed_work_orders: number;
+  total_weight: number;
   actual_qty: number;
   reject_qty: number;
   work_orders: ProductionDashboardWorkOrder[];
@@ -94,15 +100,20 @@ export type ProductionDashboardShiftOutput = {
   shift_2_count: number;
   shift_3_count: number;
   total_count: number;
+  shift_1_weight: number;
+  shift_2_weight: number;
+  shift_3_weight: number;
+  total_weight: number;
 };
 
 export type CuttingList = {
   id: number;
+  group_code?: string | null;
   line_code: string;
   planned_qty: number;
   unit: string;
   plan_date: string;
-  status: "WAITING" | "IN_PROGRESS" | "FINISH";
+  status: "WAITING" | "IN_PROGRESS" | "FINISH" | "REMAINING";
   created_at: string;
   order_number?: string | null;
   started_at?: string | null;
@@ -110,6 +121,7 @@ export type CuttingList = {
   operators?: ProductionOperator[];
   start_operators?: ProductionOperator[];
   finish_operators?: ProductionOperator[];
+  operator_history?: ProductionOperator[];
   lot_no?: string | null;
   project_no?: string | null;
   weight?: number | null;

@@ -15,15 +15,17 @@ public class UsersController : ApiControllerBase
     private static readonly PageAccessDefinitionResponse[] PageDefinitions =
     [
         new() { PageKey = "dashboard", PageName = "Dashboard", Path = "/", GroupName = "Main" },
-        new() { PageKey = "production_control", PageName = "Production Control", Path = "/production-control", GroupName = "Operation" },
+        new() { PageKey = "production_control", PageName = "Workstation", Path = "/production-control", GroupName = "Operation" },
         new() { PageKey = "shift_master", PageName = "Shift", Path = "/shift-master", GroupName = "Master Data" },
         new() { PageKey = "line_master", PageName = "Area", Path = "/line-master", GroupName = "Master Data" },
+        new() { PageKey = "group_master", PageName = "Group", Path = "/group-master", GroupName = "Master Data" },
         new() { PageKey = "operator_list", PageName = "Operator List", Path = "/pic-cards", GroupName = "Master Data" },
         new() { PageKey = "users", PageName = "Users", Path = "/users", GroupName = "Master Data" },
         new() { PageKey = "role_access", PageName = "Role Access", Path = "/role-access", GroupName = "Master Data" },
         new() { PageKey = "activity_log", PageName = "Activity Log", Path = "/log", GroupName = "Traceability" },
-        new() { PageKey = "production_activity", PageName = "Production Activity", Path = "/production-history", GroupName = "Production Activity" },
-        new() { PageKey = "production_history", PageName = "Production History", Path = "/cutting-lists", GroupName = "Production Activity" },
+        new() { PageKey = "production_activity", PageName = "Production Activity", Path = "/production-history", GroupName = "Production History" },
+        new() { PageKey = "production_history", PageName = "Work Order History", Path = "/cutting-lists", GroupName = "Production History" },
+        new() { PageKey = "remaining_history", PageName = "Remaining History", Path = "/remaining-history", GroupName = "Production History" },
         new() { PageKey = "setting", PageName = "Setting", Path = "/production-setting", GroupName = "System" }
     ];
 

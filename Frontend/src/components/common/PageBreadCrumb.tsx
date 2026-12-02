@@ -54,14 +54,8 @@ const PageBreadcrumb: React.FC<BreadcrumbProps> = ({
     matchedSubItem?.parentTitle;
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 mb-6 mx-4">
-      <h2
-        className="text-xl font-semibold text-gray-800 dark:text-white/90"
-        x-text="pageName"
-      >
-        {currentPageTitle}
-      </h2>
-      <nav>
+    <div className="mb-4 flex justify-end">
+      <nav aria-label="Breadcrumb">
         <ol className="flex items-center gap-2">
           <li className="flex items-center">
             <Link

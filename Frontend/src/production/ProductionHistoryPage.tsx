@@ -1,5 +1,7 @@
 "use client";
 
+import PaginatedTable from "./PaginatedTable";
+
 import { useEffect, useMemo, useState } from "react";
 import { useToast } from "@/context/ToastContext";
 import { apiGet, getApiBaseUrl } from "@/lib/api";
@@ -42,6 +44,12 @@ function buildActivityLogQuery(mode: ProductionDateFilterMode, date: string, ran
 
 function formatWeight(value?: number | null) {
   return typeof value === "number" ? value.toLocaleString("en-US", { maximumFractionDigits: 3 }) : "-";
+}
+
+function activityLabel(type: string) {
+  if (type === "PIC_SCAN") return "Operator Masuk";
+  if (type === "OPERATOR_REMOVE") return "Operator Keluar";
+  return type.replaceAll("_", " ");
 }
 
 export default function ProductionHistoryPage() {
@@ -124,25 +132,12 @@ export default function ProductionHistoryPage() {
   return (
     <div className="space-y-6">
       <div><p className="text-xs font-bold uppercase tracking-[0.2em] text-[#0799c9]">Traceability</p><h1 className="mt-2 text-2xl font-black text-slate-900 dark:text-white">Production Activity</h1></div>
-      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex flex-col gap-4 border-b border-slate-100 px-5 py-4 dark:border-slate-800 xl:flex-row xl:items-end xl:justify-between">
-          <div>
-            <h2 className="font-bold text-slate-900 dark:text-white">Activity History</h2>
-            <p className="mt-1 text-xs text-slate-400 dark:text-slate-300">Filter activity by date or date range.</p>
-          </div>
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-            <ProductionDateFilter
-              date={dateFilter}
-              mode={dateFilterMode}
-              onClear={clearDateFilter}
-              onDateChange={setDateFilter}
-              onModeChange={setDateFilterMode}
-              onRangeChange={setDateRange}
-              range={dateRange}
-              resetKey={dateFilterResetKey}
-            />
+      <div className="rounded-lg border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <div className="border-b border-slate-100 p-5 dark:border-slate-800 sm:p-6">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div><h2 className="font-bold text-slate-900 dark:text-white">Activity History</h2><p className="mt-1 text-xs text-slate-400">Filter activity by date or date range.</p></div>
             <button
-              className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-[#107C41] px-4 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#0b6533] focus:outline-none focus:ring-4 focus:ring-[#107C41]/20 disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-[#107C41] px-4 text-sm font-bold text-white hover:bg-[#0b6535] disabled:cursor-not-allowed disabled:opacity-50"
               disabled={exporting}
               onClick={handleExport}
               type="button"
@@ -153,9 +148,13 @@ export default function ProductionHistoryPage() {
               <span>{exporting ? "Exporting..." : "Export Excel"}</span>
             </button>
           </div>
+          <div className="mt-5 grid items-end gap-4 sm:grid-cols-[minmax(260px,1fr)_auto] xl:grid-cols-[minmax(260px,360px)_auto] xl:justify-start">
+            <div><span className="mb-2 block text-xs font-bold text-slate-600 dark:text-slate-300">Date / Date Range</span><ProductionDateFilter date={dateFilter} mode={dateFilterMode} onClear={clearDateFilter} onDateChange={setDateFilter} onModeChange={setDateFilterMode} onRangeChange={setDateRange} range={dateRange} resetKey={dateFilterResetKey} fullWidth showClear={false} /></div>
+            <button className="h-11 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-600 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800" type="button" onClick={() => { clearDateFilter(); setDateFilterMode("date"); }}>Clear filters</button>
+          </div>
         </div>
         <div className="overflow-x-auto p-5">
-          <table className="w-full min-w-[1200px] border-separate border-spacing-0 text-left">
+          <PaginatedTable><table className="production-table w-full min-w-[1200px] border-separate border-spacing-0 text-left">
             <thead className="text-[11px] uppercase tracking-wider text-white">
               <tr>
                 <th className="rounded-l-lg bg-[#0799c9] px-5 py-3">Order No</th>
@@ -167,7 +166,7 @@ export default function ProductionHistoryPage() {
                 <th className="rounded-r-lg bg-[#0799c9] px-5 py-3 text-right">Time</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+            <tbody className="[&_td]:border-b [&_td]:border-slate-200 dark:[&_td]:border-slate-700">
               {visibleItems.map((item) => (
                 <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50" key={item.id}>
                   <td className="px-5 py-4 text-sm font-bold text-slate-800 dark:text-white">{item.order_number || `Order #${item.production_work_order_id}`}</td>
@@ -175,17 +174,17 @@ export default function ProductionHistoryPage() {
                   <td className="px-4 py-4 text-sm font-semibold text-slate-700 dark:text-slate-200">{item.project_no || "-"}</td>
                   <td className="px-4 py-4 text-right text-xs font-semibold text-slate-500 dark:text-slate-300">{formatWeight(item.weight)}</td>
                   <td className="px-4 py-4">
-                    <span className="w-fit rounded-full bg-cyan-50 px-2.5 py-1 text-[11px] font-bold text-cyan-700 dark:bg-cyan-500/10 dark:text-cyan-300">{item.activity_type.replaceAll("_", " ")}</span>
+                    <span className={`w-fit rounded-full px-2.5 py-1 text-[11px] font-bold ${item.activity_type === "OPERATOR_REMOVE" ? "bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300" : "bg-cyan-50 text-cyan-700 dark:bg-cyan-500/10 dark:text-cyan-300"}`}>{activityLabel(item.activity_type)}</span>
                   </td>
                   <td className="px-4 py-4">
                     <p className="text-sm text-slate-600 dark:text-slate-300">{item.remarks || "-"}</p>
-                    <p className="mt-1 text-xs text-slate-400 dark:text-slate-300">{item.pic_name || "System"}</p>
+                    <p className="mt-1 text-xs text-slate-400 dark:text-slate-300">Oleh: {item.pic_name || "System"}</p>
                   </td>
                   <td className="px-5 py-4 text-right text-xs font-semibold text-slate-400 dark:text-slate-300">{formatDateTime(item.created_at)}</td>
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></PaginatedTable>
           {!visibleItems.length ? (
             <div className="flex min-h-[360px] items-center justify-center px-5 py-12 lg:min-h-[calc(100vh-420px)]">
               <p className="text-center text-sm text-slate-400 dark:text-slate-200">No production activity found for the selected date.</p>

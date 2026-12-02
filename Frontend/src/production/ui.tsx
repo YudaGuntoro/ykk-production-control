@@ -14,6 +14,7 @@ export const FILTER_DEBOUNCE_MS = 300;
 export const statusStyles: Record<ProductionWorkOrderStatus, string> = {
   WAITING: "bg-amber-50 text-amber-700 ring-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/20",
   IN_PROGRESS: "bg-blue-50 text-blue-700 ring-blue-200 dark:bg-blue-500/10 dark:text-blue-300 dark:ring-blue-500/20",
+  REMAINING: "bg-orange-50 text-orange-700 ring-orange-200 dark:bg-orange-500/10 dark:text-orange-300 dark:ring-orange-500/20",
   FINISH: "bg-emerald-50 text-emerald-700 ring-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-500/20",
 };
 
@@ -132,6 +133,8 @@ type ProductionDateFilterProps = {
   onRangeChange: (value: ProductionDateRange) => void;
   range: ProductionDateRange;
   resetKey?: number;
+  showClear?: boolean;
+  fullWidth?: boolean;
 };
 
 export function ProductionDateFilter({
@@ -143,6 +146,8 @@ export function ProductionDateFilter({
   onRangeChange,
   range,
   resetKey = 0,
+  showClear = true,
+  fullWidth = false,
 }: ProductionDateFilterProps) {
   const pickerDefaultDate = useMemo(
     () => range.startDate && range.endDate
@@ -154,8 +159,8 @@ export function ProductionDateFilter({
   );
 
   return (
-    <div className="flex flex-col gap-3 lg:flex-row lg:items-end">
-      <div className="min-w-[260px]">
+    <div className={fullWidth ? "flex w-full flex-row items-end gap-3" : "flex flex-col gap-3 lg:flex-row lg:items-end"}>
+      <div className={fullWidth ? "min-w-0 flex-1" : "min-w-[260px]"}>
         <DatePicker
           key={`${mode}-${resetKey}`}
           className="h-11 rounded-lg border-gray-300 bg-white px-4 py-2.5 pr-11 text-sm font-semibold text-gray-900 shadow-theme-xs focus:border-brand-400 focus:ring-brand-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-white/90 dark:focus:border-brand-500"
@@ -188,7 +193,7 @@ export function ProductionDateFilter({
           placeholder="Select Date"
         />
       </div>
-      <button
+      {showClear ? <button
         aria-label="Clear date filter"
         className="h-11 w-11 rounded-lg border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
         onClick={() => {
@@ -198,7 +203,7 @@ export function ProductionDateFilter({
         type="button"
       >
         X
-      </button>
+      </button> : null}
     </div>
   );
 }

@@ -62,7 +62,7 @@ const AppSidebar: React.FC = () => {
                   }`}
               >
                 <span
-                  className={`${openSubmenu === nav.name
+                  className={`flex h-6 w-6 shrink-0 items-center justify-center ${openSubmenu === nav.name
                     ? "menu-item-icon-active"
                     : "menu-item-icon-inactive"
                     }`}
@@ -114,7 +114,7 @@ const AppSidebar: React.FC = () => {
                 }`}
             >
               <span
-                className={`${nav.path && isActive(nav.path)
+                className={`flex h-6 w-6 shrink-0 items-center justify-center ${nav.path && isActive(nav.path)
                   ? "menu-item-icon-active"
                   : "menu-item-icon-inactive"
                   }`}

@@ -17,6 +17,8 @@ public class ProductionControlDbContext : DbContext
     public DbSet<PicCard> PicCards => Set<PicCard>();
     public DbSet<ShiftMaster> ShiftMasters => Set<ShiftMaster>();
     public DbSet<AreaMaster> AreaMasters => Set<AreaMaster>();
+    public DbSet<ProductionGroup> ProductionGroups => Set<ProductionGroup>();
+    public DbSet<ProductionGroupMember> ProductionGroupMembers => Set<ProductionGroupMember>();
     public DbSet<ProjectMaster> ProjectMasters => Set<ProjectMaster>();
     public DbSet<UnitMaster> UnitMasters => Set<UnitMaster>();
     public DbSet<ProductionIntegrationSetting> ProductionIntegrationSettings => Set<ProductionIntegrationSetting>();
@@ -216,6 +218,8 @@ public class ProductionControlDbContext : DbContext
             entity.Property(x => x.ActualQty).HasColumnName("actual_qty");
             entity.Property(x => x.RejectQty).HasColumnName("reject_qty");
             entity.Property(x => x.StatusMasterId).HasColumnName("status_master_id");
+            entity.Property(x => x.GroupId).HasColumnName("group_id");
+            entity.HasOne(x => x.Group).WithMany().HasForeignKey(x => x.GroupId).OnDelete(DeleteBehavior.Restrict);
             entity.Property(x => x.StartedAt).HasColumnName("started_at");
             entity.Property(x => x.CompletedAt).HasColumnName("completed_at");
             entity.Property(x => x.CreatedAt).HasColumnName("created_at");
@@ -229,6 +233,29 @@ public class ProductionControlDbContext : DbContext
             entity.HasIndex(x => x.AreaMasterId);
         });
 
+        modelBuilder.Entity<ProductionGroup>(entity =>
+        {
+            entity.ToTable("production_groups");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.GroupCode).HasColumnName("group_code").HasMaxLength(50);
+            entity.Property(x => x.GroupName).HasColumnName("group_name").HasMaxLength(150);
+            entity.Property(x => x.AreaMasterId).HasColumnName("area_master_id");
+            entity.Property(x => x.Workstation).HasColumnName("workstation").HasMaxLength(150);
+            entity.Property(x => x.ActiveShiftKey).HasColumnName("active_shift_key").HasMaxLength(40);
+            entity.Property(x => x.IsActive).HasColumnName("is_active");
+            entity.HasOne(x => x.AreaMaster).WithMany().HasForeignKey(x => x.AreaMasterId);
+            entity.HasIndex(x => x.GroupCode).IsUnique();
+        });
+        modelBuilder.Entity<ProductionGroupMember>(entity =>
+        {
+            entity.ToTable("production_group_members");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.GroupId).HasColumnName("group_id");
+            entity.Property(x => x.PicCardId).HasColumnName("pic_card_id");
+            entity.HasOne<ProductionGroup>().WithMany(x => x.Members).HasForeignKey(x => x.GroupId);
+            entity.HasOne(x => x.PicCard).WithMany().HasForeignKey(x => x.PicCardId);
+            entity.HasIndex(x => new { x.GroupId, x.PicCardId }).IsUnique();
+        });
         modelBuilder.Entity<ProductionWorkOrderOperator>(entity =>
         {
             entity.ToTable("production_work_order_operators");
@@ -254,6 +281,7 @@ public class ProductionControlDbContext : DbContext
         {
             entity.ToTable("production_active_operators");
             entity.HasKey(x => x.Id);
+            entity.Property(x => x.GroupId).HasColumnName("group_id");
             entity.Property(x => x.PicCardId).HasColumnName("pic_card_id");
             entity.Property(x => x.ShiftMasterId).HasColumnName("shift_master_id");
             entity.Property(x => x.IsActive).HasColumnName("is_active");

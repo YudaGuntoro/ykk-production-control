@@ -12,7 +12,7 @@ public sealed class ProductionHistoryExcelExporter
     private const string SheetName = "Production History";
     private const string DetailSheetName = "Production Detail";
     private const int HeaderRow = 5;
-    private const int ColumnCount = 14;
+    private const int ColumnCount = 16;
     private const int DetailColumnCount = 8;
     private const string PrimaryBlue = "#0B5CAD";
     private const string DarkBlue = "#073B73";
@@ -37,7 +37,9 @@ public sealed class ProductionHistoryExcelExporter
         "Finish WO",
         "Operators",
         "Start Operators",
-        "Finish Operators"
+        "Finish Operators",
+        "Operator Mulai / Masuk (Waktu)",
+        "Operator Keluar (Waktu)"
     ];
 
     public byte[] Export(IReadOnlyList<CuttingListResponse> rows, ProductionHistoryExportContext context)
@@ -173,6 +175,8 @@ public sealed class ProductionHistoryExcelExporter
         WriteOperatorSection(worksheet, nextStartRow, "Start Operators", row.StartOperators);
         nextStartRow += 3 + Math.Max(row.StartOperators.Count, 1);
         WriteOperatorSection(worksheet, nextStartRow, "Finish Operators", row.FinishOperators);
+        nextStartRow += 3 + Math.Max(row.FinishOperators.Count, 1);
+        WriteOperatorHistory(worksheet, nextStartRow, row.OperatorHistory);
 
         var usedRange = worksheet.RangeUsed();
         if (usedRange is not null)
@@ -212,6 +216,8 @@ public sealed class ProductionHistoryExcelExporter
             worksheet.Cell(excelRow, 12).Value = FormatOperators(row.Operators);
             worksheet.Cell(excelRow, 13).Value = FormatOperators(row.StartOperators);
             worksheet.Cell(excelRow, 14).Value = FormatOperators(row.FinishOperators);
+            worksheet.Cell(excelRow, 15).Value = FormatOperatorEvents(row.OperatorHistory, false);
+            worksheet.Cell(excelRow, 16).Value = FormatOperatorEvents(row.OperatorHistory, true);
 
             if (index % 2 == 1)
             {
@@ -236,6 +242,52 @@ public sealed class ProductionHistoryExcelExporter
 
         return string.Join(Environment.NewLine, operators.Select(operatorItem =>
             $"{operatorItem.EmployeeNo} - {operatorItem.FullName}"));
+    }
+
+    private static string FormatOperatorEvents(IReadOnlyList<ProductionOperatorResponse> operators, bool leaving)
+    {
+        var events = operators.Where(item => !leaving || item.RemovedAt.HasValue)
+            .Select(item => $"{item.EmployeeNo} - {item.FullName} ({(leaving ? item.RemovedAt!.Value : item.ScannedAt):dd MMM yyyy HH:mm:ss})")
+            .ToList();
+        return events.Count == 0 ? "-" : string.Join(Environment.NewLine, events);
+    }
+
+    private static void WriteOperatorHistory(IXLWorksheet worksheet, int startRow, IReadOnlyList<ProductionOperatorResponse> operators)
+    {
+        WriteDetailSectionTitle(worksheet, startRow, "Operator History");
+        worksheet.Cell(startRow + 1, 1).Value = "No";
+        worksheet.Cell(startRow + 1, 2).Value = "Employee No";
+        worksheet.Range(startRow + 1, 3, startRow + 1, 4).Merge().Value = "Operator";
+        worksheet.Range(startRow + 1, 5, startRow + 1, 6).Merge().Value = "Mulai / Masuk";
+        worksheet.Range(startRow + 1, 7, startRow + 1, 8).Merge().Value = "Keluar";
+        var header = worksheet.Range(startRow + 1, 1, startRow + 1, DetailColumnCount);
+        header.Style.Fill.BackgroundColor = XLColor.FromHtml(LightBlue);
+        header.Style.Font.Bold = true;
+        header.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+        if (operators.Count == 0)
+        {
+            worksheet.Range(startRow + 2, 1, startRow + 2, DetailColumnCount).Merge().Value = "No operator history.";
+        }
+        for (var i = 0; i < operators.Count; i++)
+        {
+            var item = operators[i];
+            var row = startRow + 2 + i;
+            worksheet.Cell(row, 1).Value = i + 1;
+            worksheet.Cell(row, 2).Value = item.EmployeeNo;
+            worksheet.Range(row, 3, row, 4).Merge().Value = item.FullName;
+            worksheet.Range(row, 5, row, 6).Merge().Value = item.ScannedAt;
+            worksheet.Cell(row, 5).Style.DateFormat.Format = "dd mmm yyyy hh:mm:ss";
+            worksheet.Range(row, 7, row, 8).Merge();
+            if (item.RemovedAt.HasValue) worksheet.Cell(row, 7).Value = item.RemovedAt.Value;
+            else worksheet.Cell(row, 7).Value = "-";
+            worksheet.Cell(row, 7).Style.DateFormat.Format = "dd mmm yyyy hh:mm:ss";
+        }
+        var range = worksheet.Range(startRow + 1, 1, startRow + 1 + Math.Max(operators.Count, 1), DetailColumnCount);
+        range.Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+        range.Style.Border.OutsideBorderColor = XLColor.FromHtml(BorderBlue);
+        range.Style.Border.InsideBorder = XLBorderStyleValues.Hair;
+        range.Style.Border.InsideBorderColor = XLColor.FromHtml("#DCEBFA");
+        range.Style.Alignment.WrapText = true;
     }
 
     private static void WriteDetailSectionTitle(IXLWorksheet worksheet, int row, string title)

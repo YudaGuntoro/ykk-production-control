@@ -4,6 +4,9 @@ using System.Text.Json.Serialization;
 using ProductionControl.Persistence.Context;
 using ProductionControl.Persistence.IoC;
 using ProductionControl.Persistence.Services.AuthService;
+using ProductionControl.Domain.Production;
+using ProductionControl.Persistence.Repositories;
+using ProductionControl.WebAPI.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.HttpOverrides;
@@ -120,6 +123,8 @@ public static class ServiceRegistration
             options.UseMySql(connectionString, new MySqlServerVersion(new Version(8, 0, 34)));
         });
 
+        services.AddScoped<IProductionGroupRepository, ProductionGroupRepository>();
+        services.AddScoped<ProductionGroupService>();
         services.AddIoCService();
     }
 
@@ -194,6 +199,7 @@ public static class ServiceRegistration
             EnsureUserRoleSchema(connection);
             EnsureReleaseProductionOrderDetailSchema(connection);
             EnsureProductionOperatorSchema(connection);
+            EnsureProductionGroupSchema(connection);
             EnsureProductionActivityLogSchema(connection);
             DropLegacyProductionLineMaster(connection);
         }
@@ -254,6 +260,10 @@ public static class ServiceRegistration
                 """);
         }
 
+        if (TableExists(connection, "status_masters"))
+        {
+            ExecuteNonQuery(connection, "INSERT IGNORE INTO `status_masters` (`id`, `status_group`, `status_code`, `status_name`, `is_active`) VALUES (4, 'PRODUCTION_WORK_ORDER', 'REMAINING', 'Remaining', 1);");
+        }
         ExecuteNonQuery(connection, "UPDATE `production_work_orders` SET `status_master_id` = 1 WHERE `status_master_id` IS NULL;");
         ExecuteNonQuery(connection, "UPDATE `production_work_orders` SET `plan_date` = DATE(COALESCE(`created_at`, CURRENT_TIMESTAMP)) WHERE `plan_date` IS NULL;");
 
@@ -261,6 +271,36 @@ public static class ServiceRegistration
         AddIndexIfMissing(connection, "production_work_orders", "ix_production_work_orders_plan_line", "(`plan_date`, `line_code`)");
         AddIndexIfMissing(connection, "production_work_orders", "ix_production_work_orders_shift_master", "(`shift_master_id`)");
         AddIndexIfMissing(connection, "production_work_orders", "ix_production_work_orders_line_master", "(`line_master_id`)");
+    }
+
+    private static void EnsureProductionGroupSchema(System.Data.Common.DbConnection connection)
+    {
+        ExecuteNonQuery(connection, """
+            CREATE TABLE IF NOT EXISTS production_groups (
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                group_code VARCHAR(50) NOT NULL,
+                group_name VARCHAR(150) NOT NULL,
+                area_master_id INT NOT NULL,
+                workstation VARCHAR(150) NULL,
+                is_active TINYINT(1) NOT NULL DEFAULT 1,
+                UNIQUE KEY uq_production_groups_code (group_code),
+                KEY ix_production_groups_area (area_master_id),
+                CONSTRAINT fk_production_groups_area FOREIGN KEY (area_master_id) REFERENCES line_master(id)
+            );
+            """);
+        AddColumnIfMissing(connection, "production_work_orders", "group_id", "INT NULL");
+        AddColumnIfMissing(connection, "production_active_operators", "group_id", "INT NULL");
+        AddColumnIfMissing(connection, "production_groups", "active_shift_key", "VARCHAR(40) NULL");
+        ExecuteNonQuery(connection, """
+            CREATE TABLE IF NOT EXISTS production_group_members (
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                group_id INT NOT NULL,
+                pic_card_id INT NOT NULL,
+                UNIQUE KEY uq_production_group_member (group_id, pic_card_id),
+                CONSTRAINT fk_production_group_member_group FOREIGN KEY (group_id) REFERENCES production_groups(id),
+                CONSTRAINT fk_production_group_member_pic FOREIGN KEY (pic_card_id) REFERENCES operator_master(id)
+            );
+            """);
     }
 
     private static void EnsureUserRoleSchema(System.Data.Common.DbConnection connection)
@@ -372,6 +412,16 @@ public static class ServiceRegistration
             ) pages
             WHERE r.`role_code` <> 'ADMIN'
             ON DUPLICATE KEY UPDATE `can_access` = `can_access`;
+            """);
+        ExecuteNonQuery(connection, """
+            INSERT IGNORE INTO `role_page_access` (`role_id`, `page_key`, `can_access`)
+            SELECT `role_id`, 'group_master', `can_access`
+            FROM `role_page_access` WHERE `page_key` = 'line_master';
+            """);
+        ExecuteNonQuery(connection, """
+            INSERT IGNORE INTO `role_page_access` (`role_id`, `page_key`, `can_access`)
+            SELECT `role_id`, 'remaining_history', `can_access`
+            FROM `role_page_access` WHERE `page_key` = 'production_history';
             """);
     }
 

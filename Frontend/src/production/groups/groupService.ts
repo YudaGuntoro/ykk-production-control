@@ -1,0 +1,25 @@
+import { apiGet, apiPost, apiPut, apiRequest } from "@/lib/api";
+import type { AreaMaster } from "../types";
+
+export type GroupOperator = { id: number; full_name: string; employee_no: string; is_active: boolean };
+export type Group = { id: number; group_code: string; group_name: string; area_master_id: number; area_name: string; workstation: string | null; is_active: boolean; members: { id: number; name: string; employee_no: string }[] };
+export type GroupForm = { group_code: string; group_name: string; area_master_id: string; workstation: string; is_active: boolean; member_ids: number[] };
+
+export async function loadGroupMaster() {
+  const [groups, areas, operators] = await Promise.all([
+    apiGet<Group[]>("/api/production/groups"),
+    apiGet<AreaMaster[]>("/api/production/line-master?page=1&pageSize=100"),
+    apiGet<GroupOperator[]>("/api/production/pic-cards"),
+  ]);
+  return { groups, areas, operators: operators.filter((operator) => operator.is_active) };
+}
+
+export async function saveGroup(form: GroupForm, id: number | null) {
+  const body = { ...form, area_master_id: Number(form.area_master_id) };
+  if (id !== null) return apiPut(`/api/production/groups/${id}`, body);
+  return apiPost("/api/production/groups", body);
+}
+
+export function deleteGroup(id: number) {
+  return apiRequest(`/api/production/groups/${id}`, { method: "DELETE" });
+}

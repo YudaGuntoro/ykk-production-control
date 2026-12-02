@@ -1,5 +1,7 @@
 "use client";
 
+import PaginatedTable from "./PaginatedTable";
+
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { useToast } from "@/context/ToastContext";
 import { apiGet, apiPost } from "@/lib/api";
@@ -414,7 +416,7 @@ export default function PicCardsPage() {
           </button>
         </div>
         <div className="overflow-x-auto p-5">
-          <table className="w-full min-w-[1040px] border-separate border-spacing-0 text-left">
+          <PaginatedTable><table className="production-table w-full min-w-[1040px] border-separate border-spacing-0 text-left">
             <thead className="text-[11px] uppercase tracking-wider text-white">
               <tr>
                 <th className="rounded-l-lg bg-[#0799c9] px-5 py-3">Scan ID</th>
@@ -427,7 +429,7 @@ export default function PicCardsPage() {
                 <th className="rounded-r-lg bg-[#0799c9] px-5 py-3 text-center">Action</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+            <tbody className="[&_td]:border-b [&_td]:border-slate-200 dark:[&_td]:border-slate-700">
               {items.map((item) => (
                 <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50" key={item.id}>
                   <td className="px-5 py-4 font-mono text-xs font-bold text-slate-700 dark:text-slate-200">{item.card_uid}</td>
@@ -442,7 +444,7 @@ export default function PicCardsPage() {
                     </span>
                   </td>
                   <td className="px-5 py-4 text-right">
-                    <div className="flex justify-end gap-2">
+                    <div className="flex justify-center gap-2">
                       <button
                         className="h-9 rounded-md border border-cyan-200 px-3 text-xs font-bold text-[#0799c9] hover:bg-cyan-50 dark:border-cyan-500/30 dark:text-cyan-300 dark:hover:bg-cyan-500/10"
                         onClick={() => void openQr(item)}
@@ -463,7 +465,7 @@ export default function PicCardsPage() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></PaginatedTable>
           {!items.length ? <p className="px-5 py-12 text-center text-sm text-slate-400 dark:text-slate-200">No operators registered.</p> : null}
         </div>
       </section>
