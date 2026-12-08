@@ -44,10 +44,9 @@ public abstract class ApiControllerBase : ControllerBase
     {
         Log.Error(ex, "Request failed: {Method} {Path}", HttpContext.Request.Method, HttpContext.Request.Path);
 
-        var baseException = ex.GetBaseException();
-        var message = baseException.Message != ex.Message
-            ? $"{ex.Message} Detail: {baseException.Message}"
-            : ex.Message;
+        var message = ex is ArgumentException && ex.InnerException is null
+            ? ex.Message
+            : "The request could not be processed.";
 
         return BadRequest(new ApiResponse<string>
         {

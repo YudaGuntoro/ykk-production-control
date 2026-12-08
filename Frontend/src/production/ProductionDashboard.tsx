@@ -122,7 +122,36 @@ function FinishedShiftChart({ items, loading, startDate, endDate, metric = "coun
       theme: isDarkMode ? "dark" : "light",
       shared: true,
       intersect: false,
-      y: { formatter: (value) => `${formatValue(Number(value))}${isWeight ? "" : " order"}` },
+      custom: ({ dataPointIndex }: { dataPointIndex: number }) => {
+        const item = chartItems[dataPointIndex];
+        if (!item) return "";
+
+        const values = isWeight
+          ? [item.shift_1_weight, item.shift_2_weight, item.shift_3_weight]
+          : [item.shift_1_count, item.shift_2_count, item.shift_3_count];
+        const tooltip = document.createElement("div");
+        tooltip.style.padding = "10px 12px";
+        const title = document.createElement("div");
+        title.style.marginBottom = "6px";
+        title.textContent = item.date_label;
+        tooltip.appendChild(title);
+
+        values.forEach((value, index) => {
+          const row = document.createElement("div");
+          row.style.padding = "3px 0";
+          const marker = document.createElement("span");
+          marker.className = "apexcharts-tooltip-marker";
+          marker.style.backgroundColor = ["#14b8a6", "#60a5fa", "#a855f7"][index];
+          row.append(marker, document.createTextNode(`Shift ${index + 1}: ${formatValue(value)}${isWeight ? "" : " order"}`));
+          tooltip.appendChild(row);
+        });
+
+        const total = document.createElement("div");
+        total.style.cssText = "border-top: 1px solid #cbd5e1; margin-top: 6px; padding-top: 6px; font-weight: 700";
+        total.textContent = `Total: ${formatValue(values.reduce((sum, value) => sum + value, 0))}${isWeight ? "" : " order"}`;
+        tooltip.appendChild(total);
+        return tooltip;
+      },
     },
     xaxis: {
       axisBorder: { show: false },

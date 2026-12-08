@@ -37,7 +37,7 @@ public class AuthService : IAuthService
             throw new UnauthorizedAccessException("Invalid username or password.");
         }
 
-        if (user.Status != AppUserStatus.ACTIVE)
+        if (user.Status != AppUserStatus.ACTIVE || (user.RoleMaster is not null && !user.RoleMaster.IsActive))
         {
             throw new UnauthorizedAccessException("User is inactive.");
         }
@@ -75,6 +75,7 @@ public class AuthService : IAuthService
                 ValidateAudience = true,
                 ValidAudience = _jwtSettings.Audience,
                 ValidateIssuerSigningKey = true,
+                ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
                 IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwtSettings.SigningKey)),
                 ValidateLifetime = true,
                 ClockSkew = TimeSpan.FromMinutes(1)
@@ -87,7 +88,8 @@ public class AuthService : IAuthService
             }
 
             var user = await _db.Users.Include(x => x.RoleMaster).FirstOrDefaultAsync(x => x.Id == userId);
-            if (user is null || user.Status != AppUserStatus.ACTIVE)
+            if (user is null || user.Status != AppUserStatus.ACTIVE || (user.RoleMaster is not null && !user.RoleMaster.IsActive) ||
+                !AuthTokenVersion.Matches(user, _jwtSettings.SigningKey, principal.FindFirst("credential_version")?.Value))
             {
                 throw new UnauthorizedAccessException("User is inactive or no longer exists.");
             }
@@ -118,6 +120,7 @@ public class AuthService : IAuthService
             {
                 new Claim(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
                 new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
+                new Claim("credential_version", AuthTokenVersion.Create(user, _jwtSettings.SigningKey)),
                 new Claim("token_use", "refresh")
             },
             notBefore: issuedAt,
@@ -138,6 +141,8 @@ public class AuthService : IAuthService
             new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N")),
             new(JwtRegisteredClaimNames.Iat, new DateTimeOffset(issuedAt).ToUnixTimeSeconds().ToString(), ClaimValueTypes.Integer64),
             new(ClaimTypes.NameIdentifier, user.Id.ToString()),
+            new("token_use", "access"),
+            new("credential_version", AuthTokenVersion.Create(user, _jwtSettings.SigningKey)),
             new(ClaimTypes.Name, user.Username),
             new(ClaimTypes.Role, ResolveRoleCode(user)),
             new("username", user.Username),

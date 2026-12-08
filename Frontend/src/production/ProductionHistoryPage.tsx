@@ -26,8 +26,10 @@ function getExportFileName(response: Response) {
   return `Production-Activity-${new Date().toISOString().slice(0, 10)}.xlsx`;
 }
 
-function buildActivityLogQuery(mode: ProductionDateFilterMode, date: string, range: ProductionDateRange) {
+function buildActivityLogQuery(mode: ProductionDateFilterMode, date: string, range: ProductionDateRange, search: string, allDates = false) {
   const params = new URLSearchParams();
+  if (search.trim()) params.set("search", search.trim());
+  if (allDates) params.set("allDates", "true");
 
   if (mode === "date" && date) {
     params.set("date", date);
@@ -60,20 +62,31 @@ export default function ProductionHistoryPage() {
   const [dateFilter, setDateFilter] = useState("");
   const [dateRange, setDateRange] = useState<ProductionDateRange>({ startDate: "", endDate: "" });
   const [dateFilterResetKey, setDateFilterResetKey] = useState(0);
+  const [search, setSearch] = useState("");
+  const [loadedQuery, setLoadedQuery] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const debouncedSearch = useDebouncedValue(search);
   const debouncedDateFilterMode = useDebouncedValue(dateFilterMode);
   const debouncedDateFilter = useDebouncedValue(dateFilter);
   const debouncedDateRange = useDebouncedValue(dateRange);
+  const query = buildActivityLogQuery(debouncedDateFilterMode, debouncedDateFilter, debouncedDateRange, debouncedSearch);
+  const loading = loadedQuery !== query || search !== debouncedSearch;
   useEffect(() => {
     let isActive = true;
 
-    void apiGet<ProductionActivityLog[]>(`/api/production/activity-logs${buildActivityLogQuery(debouncedDateFilterMode, debouncedDateFilter, debouncedDateRange)}`)
+    void apiGet<ProductionActivityLog[]>(`/api/production/activity-logs${query}`)
       .then((data) => {
         if (isActive) {
           setItems(data);
+          setLoadError(false);
+          setLoadedQuery(query);
         }
       })
       .catch((error) => {
         if (isActive) {
+          setItems([]);
+          setLoadError(true);
+          setLoadedQuery(query);
           toast.error({ message: error instanceof Error ? error.message : "Failed to load production activity." });
         }
       });
@@ -81,7 +94,7 @@ export default function ProductionHistoryPage() {
     return () => {
       isActive = false;
     };
-  }, [debouncedDateFilterMode, debouncedDateFilter, debouncedDateRange, toast]);
+  }, [query, toast]);
 
   const visibleItems = useMemo(
     () => items.filter((item) => isDateMatchFilter(item.created_at, debouncedDateFilterMode, debouncedDateFilter, debouncedDateRange)),
@@ -104,7 +117,7 @@ export default function ProductionHistoryPage() {
         headers.set("Authorization", `Bearer ${token}`);
       }
 
-      const response = await fetch(`${getApiBaseUrl()}/api/production/activity-logs/export${buildActivityLogQuery(dateFilterMode, dateFilter, dateRange)}`, {
+      const response = await fetch(`${getApiBaseUrl()}/api/production/activity-logs/export${buildActivityLogQuery(dateFilterMode, dateFilter, dateRange, debouncedSearch, true)}`, {
         headers,
       });
 
@@ -135,10 +148,10 @@ export default function ProductionHistoryPage() {
       <div className="rounded-lg border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div className="border-b border-slate-100 p-5 dark:border-slate-800 sm:p-6">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div><h2 className="font-bold text-slate-900 dark:text-white">Activity History</h2><p className="mt-1 text-xs text-slate-400">Filter activity by date or date range.</p></div>
+            <div><h2 className="font-bold text-slate-900 dark:text-white">Activity History</h2><p className="mt-1 text-xs text-slate-400">Filter activity by date, work order, lot, or project.</p></div>
             <button
               className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-[#107C41] px-4 text-sm font-bold text-white hover:bg-[#0b6535] disabled:cursor-not-allowed disabled:opacity-50"
-              disabled={exporting}
+              disabled={exporting || loading}
               onClick={handleExport}
               type="button"
             >
@@ -148,13 +161,14 @@ export default function ProductionHistoryPage() {
               <span>{exporting ? "Exporting..." : "Export Excel"}</span>
             </button>
           </div>
-          <div className="mt-5 grid items-end gap-4 sm:grid-cols-[minmax(260px,1fr)_auto] xl:grid-cols-[minmax(260px,360px)_auto] xl:justify-start">
+          <div className="mt-5 grid items-end gap-4 sm:grid-cols-2 xl:grid-cols-[minmax(260px,360px)_minmax(240px,360px)_auto] xl:justify-start">
             <div><span className="mb-2 block text-xs font-bold text-slate-600 dark:text-slate-300">Date / Date Range</span><ProductionDateFilter date={dateFilter} mode={dateFilterMode} onClear={clearDateFilter} onDateChange={setDateFilter} onModeChange={setDateFilterMode} onRangeChange={setDateRange} range={dateRange} resetKey={dateFilterResetKey} fullWidth showClear={false} /></div>
-            <button className="h-11 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-600 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800" type="button" onClick={() => { clearDateFilter(); setDateFilterMode("date"); }}>Clear filters</button>
+            <label className="block text-xs font-bold text-slate-600 dark:text-slate-300">Work Order / Lot / Project<input className="mt-2 h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-white" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search order, lot, or project" /></label>
+            <button className="h-11 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-600 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800" type="button" onClick={() => { clearDateFilter(); setDateFilterMode("date"); setSearch(""); }}>Clear filters</button>
           </div>
         </div>
         <div className="overflow-x-auto p-5">
-          <PaginatedTable><table className="production-table w-full min-w-[1200px] border-separate border-spacing-0 text-left">
+          <PaginatedTable loading={loading}><table className="production-table w-full min-w-[1200px] border-separate border-spacing-0 text-left">
             <thead className="text-[11px] uppercase tracking-wider text-white">
               <tr>
                 <th className="rounded-l-lg bg-[#0799c9] px-5 py-3">Order No</th>
@@ -185,9 +199,9 @@ export default function ProductionHistoryPage() {
               ))}
             </tbody>
           </table></PaginatedTable>
-          {!visibleItems.length ? (
+          {!loading && !visibleItems.length ? (
             <div className="flex min-h-[360px] items-center justify-center px-5 py-12 lg:min-h-[calc(100vh-420px)]">
-              <p className="text-center text-sm text-slate-400 dark:text-slate-200">No production activity found for the selected date.</p>
+              <p className="text-center text-sm text-slate-400 dark:text-slate-200">{loadError ? "Failed to load production activity." : "No production activity found for the selected filters."}</p>
             </div>
           ) : null}
         </div>

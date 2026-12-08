@@ -1,6 +1,8 @@
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json.Serialization;
+using System.Threading.RateLimiting;
+using ProductionControl.Domain.Auth;
 using ProductionControl.Persistence.Context;
 using ProductionControl.Persistence.IoC;
 using ProductionControl.Persistence.Services.AuthService;
@@ -18,9 +20,12 @@ namespace ProductionControl.WebAPI;
 
 public static class ServiceRegistration
 {
-    public static void AddInfrastructure(this IServiceCollection services, IConfiguration configuration)
+    public static void AddInfrastructure(this IServiceCollection services, IConfiguration configuration, IWebHostEnvironment environment)
     {
         var jwtSettings = configuration.GetSection("Jwt").Get<JwtSettings>() ?? new JwtSettings();
+        if (!environment.IsDevelopment() && (Encoding.UTF8.GetByteCount(jwtSettings.SigningKey) < 32 ||
+            jwtSettings.SigningKey == "ProductionControl-Development-Jwt-Signing-Key-2026-Change-Me"))
+            throw new InvalidOperationException("Configure a unique JWT signing key of at least 32 bytes for production.");
         services.Configure<JwtSettings>(configuration.GetSection("Jwt"));
 
         services.AddControllers()
@@ -34,8 +39,6 @@ public static class ServiceRegistration
         services.Configure<ForwardedHeadersOptions>(options =>
         {
             options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-            options.KnownNetworks.Clear();
-            options.KnownProxies.Clear();
         });
 
         services.AddSwaggerGen(c =>
@@ -69,7 +72,7 @@ public static class ServiceRegistration
         var allowedOrigins = (configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [])
             .Where(origin => !string.IsNullOrWhiteSpace(origin))
             .ToArray();
-        var allowAnyOrigin = allowedOrigins.Length == 0 || allowedOrigins.Any(origin => origin.Trim() == "*");
+        var allowAnyOrigin = environment.IsDevelopment() && allowedOrigins.Any(origin => origin.Trim() == "*");
         services.AddCors(options =>
         {
             options.AddDefaultPolicy(policy =>
@@ -89,6 +92,24 @@ public static class ServiceRegistration
             })
             .AddJwtBearer(options =>
             {
+                options.Events = new JwtBearerEvents
+                {
+                    OnTokenValidated = async context =>
+                    {
+                        var principal = context.Principal;
+                        if (principal?.HasClaim("token_use", "access") != true ||
+                            !int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var userId))
+                        {
+                            context.Fail("Invalid access token.");
+                            return;
+                        }
+                        var db = context.HttpContext.RequestServices.GetRequiredService<ProductionControlDbContext>();
+                        var user = await db.Users.AsNoTracking().Include(x => x.RoleMaster).FirstOrDefaultAsync(x => x.Id == userId);
+                        if (user is null || user.Status != AppUserStatus.ACTIVE || (user.RoleMaster is not null && !user.RoleMaster.IsActive) ||
+                            !AuthTokenVersion.Matches(user, jwtSettings.SigningKey, principal.FindFirst("credential_version")?.Value))
+                            context.Fail("User is inactive or unavailable.");
+                    }
+                };
                 options.RequireHttpsMetadata = false;
                 options.SaveToken = true;
                 options.TokenValidationParameters = new TokenValidationParameters
@@ -98,6 +119,7 @@ public static class ServiceRegistration
                     ValidateAudience = true,
                     ValidAudience = jwtSettings.Audience,
                     ValidateIssuerSigningKey = true,
+                    ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
                     IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSettings.SigningKey)),
                     ValidateLifetime = true,
                     ClockSkew = TimeSpan.FromMinutes(1),
@@ -116,8 +138,17 @@ public static class ServiceRegistration
             options.FallbackPolicy = authenticatedPolicy;
         });
 
-        var connectionString = configuration.GetConnectionString("DefaultConnection")
-            ?? "Server=127.0.0.1;Port=3306;User ID=root;Password=YOUR_PASSWORD;Database=db_production_control;SslMode=None;AllowPublicKeyRetrieval=True;";
+        services.AddRateLimiter(options =>
+        {
+            options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+            options.AddPolicy("authentication", context => RateLimitPartition.GetFixedWindowLimiter(
+                context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+        });
+
+        var connectionString = configuration.GetConnectionString("DefaultConnection");
+        if (string.IsNullOrWhiteSpace(connectionString))
+            throw new InvalidOperationException("Configure ConnectionStrings:DefaultConnection.");
         services.AddDbContext<ProductionControlDbContext>(options =>
         {
             options.UseMySql(connectionString, new MySqlServerVersion(new Version(8, 0, 34)));
@@ -149,6 +180,7 @@ public static class ServiceRegistration
         app.UseHttpsRedirection();
         app.UseRouting();
         app.UseCors();
+        app.UseRateLimiter();
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapControllers();

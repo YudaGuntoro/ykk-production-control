@@ -1,3 +1,4 @@
+using ProductionControl.WebAPI.Services;
 using ProductionControl.Domain.Production;
 using ProductionControl.Persistence.Context;
 using ProductionControl.WebAPI.Reports;
@@ -112,6 +113,7 @@ public class ProductionControlController : ApiControllerBase
         return ApiOk(items.Select(ToResponse).ToList());
     }
 
+    [RequirePageAccess("production_control")]
     [HttpPost("work-orders")]
     public async Task<IActionResult> CreateWorkOrder([FromBody] CreateProductionWorkOrderRequest request)
     {
@@ -153,6 +155,7 @@ public class ProductionControlController : ApiControllerBase
         }
     }
 
+    [RequirePageAccess("production_control")]
     [HttpPost("work-orders/scan")]
     public async Task<IActionResult> ScanWorkOrder([FromBody] ScanOrderNumberRequest request)
     {
@@ -245,6 +248,7 @@ public class ProductionControlController : ApiControllerBase
         }
     }
 
+    [RequirePageAccess("production_control")]
     [HttpPost("work-orders/{id:int}/scan-pic")]
     public async Task<IActionResult> ScanPic(int id, [FromBody] ScanPicRequest request)
     {
@@ -300,6 +304,7 @@ public class ProductionControlController : ApiControllerBase
         }
     }
 
+    [RequirePageAccess(adminOnly: true)]
     [HttpGet("settings/shiage-lot-no")]
     public async Task<IActionResult> GetShiageLotNoSetting()
     {
@@ -307,12 +312,14 @@ public class ProductionControlController : ApiControllerBase
         return ApiOk(ToSettingResponse(setting));
     }
 
+    [RequirePageAccess(adminOnly: true)]
     [HttpPut("settings/shiage-lot-no")]
     public async Task<IActionResult> SaveShiageLotNoSetting([FromBody] SaveProductionIntegrationSettingRequest request)
     {
         return await SaveIntegrationSetting(ShiageLotNoSettingKey, request, "Setting endpoint Shiage berhasil disimpan.");
     }
 
+    [RequirePageAccess(adminOnly: true)]
     [HttpGet("settings/integration/{settingKey}")]
     public async Task<IActionResult> GetIntegrationSetting(string settingKey)
     {
@@ -328,6 +335,7 @@ public class ProductionControlController : ApiControllerBase
         }
     }
 
+    [RequirePageAccess(adminOnly: true)]
     [HttpPut("settings/integration/{settingKey}")]
     public async Task<IActionResult> SaveIntegrationSetting(string settingKey, [FromBody] SaveProductionIntegrationSettingRequest request)
     {
@@ -342,6 +350,7 @@ public class ProductionControlController : ApiControllerBase
         }
     }
 
+    [RequirePageAccess(adminOnly: true)]
     [HttpPost("settings/integration/internal-system-auth/test-login")]
     public async Task<IActionResult> TestInternalSystemLogin([FromBody] SaveProductionIntegrationSettingRequest request)
     {
@@ -411,6 +420,7 @@ public class ProductionControlController : ApiControllerBase
         }
     }
 
+    [RequirePageAccess(adminOnly: true)]
     [HttpPost("settings/integration/shiage-lot-no/test")]
     public async Task<IActionResult> TestShiageLotNoEndpoint([FromBody] TestShiageEndpointRequest request)
     {
@@ -581,6 +591,7 @@ public class ProductionControlController : ApiControllerBase
         return ApiOk(rows);
     }
 
+    [RequirePageAccess("production_control")]
     [HttpPost("work-orders/{id:int}/operators/{operatorId:long}/remove")]
     public async Task<IActionResult> RemoveOperator(int id, long operatorId)
     {
@@ -618,6 +629,7 @@ public class ProductionControlController : ApiControllerBase
         }
     }
 
+    [RequirePageAccess("production_control")]
     [HttpPost("work-orders/{id:int}/start")]
     public async Task<IActionResult> Start(int id, [FromBody] StartWorkOrderRequest? request)
     {
@@ -702,6 +714,7 @@ public class ProductionControlController : ApiControllerBase
         }
     }
 
+    [RequirePageAccess("production_control")]
     [HttpPost("work-orders/{id:int}/progress")]
     public async Task<IActionResult> UpdateProgress(int id, [FromBody] UpdateProductionRequest request)
     {
@@ -739,6 +752,7 @@ public class ProductionControlController : ApiControllerBase
         }
     }
 
+    [RequirePageAccess("production_control")]
     [HttpPost("work-orders/{id:int}/complete")]
     public async Task<IActionResult> Complete(int id, [FromBody] UpdateProductionRequest? request)
     {
@@ -783,6 +797,7 @@ public class ProductionControlController : ApiControllerBase
         }
     }
 
+    [RequirePageAccess("production_control")]
     [HttpPost("work-orders/{id:int}/finish")]
     public async Task<IActionResult> Finish(int id)
     {
@@ -814,6 +829,7 @@ public class ProductionControlController : ApiControllerBase
         }
     }
 
+    [RequirePageAccess("production_control")]
     [HttpPost("work-orders/{id:int}/remaining")]
     public async Task<IActionResult> MarkRemaining(int id, [FromBody] UpdateProductionRequest? request)
     {
@@ -834,6 +850,7 @@ public class ProductionControlController : ApiControllerBase
         catch (Exception ex) { return ApiBadRequest(ex); }
     }
 
+    [RequirePageAccess("production_control")]
     [HttpPost("work-orders/{id:int}/cancel-finish")]
     public async Task<IActionResult> CancelFinish(int id, [FromBody] UpdateProductionRequest? request)
     {
@@ -865,9 +882,9 @@ public class ProductionControlController : ApiControllerBase
     }
 
     [HttpGet("cutting-lists")]
-    public async Task<IActionResult> CuttingLists([FromQuery] DateTime? date)
+    public async Task<IActionResult> CuttingLists([FromQuery] DateTime? date, [FromQuery] string? search)
     {
-        return ApiOk(await GetProductionHistoryRows(null, date, null, null, null));
+        return ApiOk(await GetProductionHistoryRows(null, date, null, null, null, search));
     }
 
     [HttpGet("cutting-lists/export")]
@@ -875,9 +892,10 @@ public class ProductionControlController : ApiControllerBase
         [FromQuery] CuttingListStatus? status,
         [FromQuery] DateTime? date,
         [FromQuery] DateTime? startDate,
-        [FromQuery] DateTime? endDate)
+        [FromQuery] DateTime? endDate,
+        [FromQuery] string? search)
     {
-        var rows = await GetProductionHistoryRows(status, date, startDate, endDate, null);
+        var rows = await GetProductionHistoryRows(status, date, startDate, endDate, null, search);
         var exporter = new ProductionHistoryExcelExporter();
         var fileContent = exporter.Export(rows, new ProductionHistoryExportContext(DateTime.Now, "Production History"));
         var fileName = $"Production-History-{DateTime.Now:yyyyMMdd-HHmm}.xlsx";
@@ -913,9 +931,18 @@ public class ProductionControlController : ApiControllerBase
         DateTime? date,
         DateTime? startDate,
         DateTime? endDate,
-        int? cuttingListId)
+        int? cuttingListId,
+        string? search = null)
     {
         var query = WorkOrderWithSnapshotsQuery();
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim();
+            query = query.Where(x => x.OrderNumber.Contains(term) ||
+                (x.ReleaseProductionOrderDetail != null &&
+                 ((x.ReleaseProductionOrderDetail.LotNo != null && x.ReleaseProductionOrderDetail.LotNo.Contains(term)) ||
+                  (x.ReleaseProductionOrderDetail.ProjectNo != null && x.ReleaseProductionOrderDetail.ProjectNo.Contains(term)))));
+        }
         if (cuttingListId.HasValue)
         {
             query = query.Where(x => x.Id == cuttingListId.Value);
@@ -963,6 +990,7 @@ public class ProductionControlController : ApiControllerBase
         return string.IsNullOrWhiteSpace(sanitized) ? "Detail" : sanitized;
     }
 
+    [RequirePageAccess("production_history")]
     [HttpPost("cutting-lists")]
     public async Task<IActionResult> CreateCuttingList([FromBody] CreateCuttingListRequest request)
     {
@@ -1006,6 +1034,7 @@ public class ProductionControlController : ApiControllerBase
         return ApiOk(await _db.PicCards.AsNoTracking().OrderBy(x => x.FullName).ToListAsync());
     }
 
+    [RequirePageAccess("operator_list")]
     [HttpPost("pic-cards")]
     public async Task<IActionResult> RegisterPicCard([FromBody] RegisterPicCardRequest request)
     {
@@ -1061,6 +1090,7 @@ public class ProductionControlController : ApiControllerBase
         }
     }
 
+    [RequirePageAccess("operator_list")]
     [HttpPost("pic-cards/{id:int}/deactivate")]
     public async Task<IActionResult> DeactivatePicCard(int id)
     {
@@ -1094,6 +1124,7 @@ public class ProductionControlController : ApiControllerBase
         }
     }
 
+    [RequirePageAccess("production_control")]
     [HttpPost("groups/{groupId:int}/activate")]
     public async Task<IActionResult> ActivateGroup(int groupId)
     {
@@ -1155,6 +1186,7 @@ public class ProductionControlController : ApiControllerBase
         return ApiOk(ToActiveOperatorSummary(activeOperators, currentShift));
     }
 
+    [RequirePageAccess("production_control")]
     [HttpPost("active-operators/preview")]
     public async Task<IActionResult> PreviewActiveOperator([FromBody] ScanPicRequest request)
     {
@@ -1179,6 +1211,7 @@ public class ProductionControlController : ApiControllerBase
         catch (Exception ex) { return ApiBadRequest(ex); }
     }
 
+    [RequirePageAccess("production_control")]
     [HttpPost("active-operators/scan")]
     public async Task<IActionResult> ScanActiveOperator([FromBody] ScanPicRequest request)
     {
@@ -1263,6 +1296,7 @@ public class ProductionControlController : ApiControllerBase
         }
     }
 
+    [RequirePageAccess("production_control")]
     [HttpPost("active-operators/{id:long}/remove")]
     public async Task<IActionResult> RemoveActiveOperator(long id)
     {
@@ -1293,6 +1327,7 @@ public class ProductionControlController : ApiControllerBase
         }
     }
 
+    [RequirePageAccess("production_control")]
     [HttpPost("active-operators/remove-all")]
     public async Task<IActionResult> RemoveAllActiveOperators([FromQuery] int? groupId)
     {
@@ -1345,6 +1380,7 @@ public class ProductionControlController : ApiControllerBase
             .ToList());
     }
 
+    [RequirePageAccess("shift_master")]
     [HttpPut("shift-masters/{id:int}")]
     public async Task<IActionResult> UpdateShiftMaster(int id, [FromBody] UpdateShiftMasterRequest request)
     {
@@ -1414,6 +1450,7 @@ public class ProductionControlController : ApiControllerBase
         });
     }
 
+    [RequirePageAccess("line_master")]
     [HttpPost("line-master")]
     public async Task<IActionResult> CreateLineMaster([FromBody] SaveAreaMasterRequest request)
     {
@@ -1463,6 +1500,7 @@ public class ProductionControlController : ApiControllerBase
         }
     }
 
+    [RequirePageAccess("line_master")]
     [HttpPut("line-master/{id:int}")]
     public async Task<IActionResult> UpdateLineMaster(int id, [FromBody] SaveAreaMasterRequest request)
     {
@@ -1550,6 +1588,7 @@ public class ProductionControlController : ApiControllerBase
         });
     }
 
+    [RequirePageAccess("line_master")]
     [HttpPost("unit-master")]
     public async Task<IActionResult> CreateUnitMaster([FromBody] SaveUnitMasterRequest request)
     {
@@ -1599,6 +1638,7 @@ public class ProductionControlController : ApiControllerBase
         }
     }
 
+    [RequirePageAccess("line_master")]
     [HttpPut("unit-master/{id:int}")]
     public async Task<IActionResult> UpdateUnitMaster(int id, [FromBody] SaveUnitMasterRequest request)
     {
@@ -1695,10 +1735,11 @@ public class ProductionControlController : ApiControllerBase
         [FromQuery] int? workOrderId,
         [FromQuery] DateTime? date,
         [FromQuery] DateTime? startDate,
-        [FromQuery] DateTime? endDate)
+        [FromQuery] DateTime? endDate,
+        [FromQuery] string? search)
     {
         var range = ResolveActivityLogDateRange(date, startDate, endDate, defaultToLastSevenDays: false);
-        var query = ApplyActivityLogFilters(ActivityLogReportQuery(), workOrderId, range.Start, range.EndExclusive);
+        var query = ApplyActivityLogFilters(ActivityLogReportQuery(), workOrderId, range.Start, range.EndExclusive, search);
 
         var logs = await query.OrderByDescending(x => x.CreatedAt).Take(250)
             .Select(x => new
@@ -1735,10 +1776,12 @@ public class ProductionControlController : ApiControllerBase
         [FromQuery] int? workOrderId,
         [FromQuery] DateTime? date,
         [FromQuery] DateTime? startDate,
-        [FromQuery] DateTime? endDate)
+        [FromQuery] DateTime? endDate,
+        [FromQuery] string? search,
+        [FromQuery] bool allDates = false)
     {
-        var range = ResolveActivityLogDateRange(date, startDate, endDate, defaultToLastSevenDays: true);
-        var logs = await ApplyActivityLogFilters(ActivityLogReportQuery(), workOrderId, range.Start, range.EndExclusive)
+        var range = ResolveActivityLogDateRange(date, startDate, endDate, defaultToLastSevenDays: !allDates);
+        var logs = await ApplyActivityLogFilters(ActivityLogReportQuery(), workOrderId, range.Start, range.EndExclusive, search)
             .OrderBy(x => x.CreatedAt)
             .ThenBy(x => x.Id)
             .Take(10000)
@@ -1769,7 +1812,8 @@ public class ProductionControlController : ApiControllerBase
         IQueryable<ProductionActivityLog> query,
         int? workOrderId,
         DateTime? start,
-        DateTime? endExclusive)
+        DateTime? endExclusive,
+        string? search)
     {
         if (workOrderId.HasValue)
         {
@@ -1784,6 +1828,16 @@ public class ProductionControlController : ApiControllerBase
         if (endExclusive.HasValue)
         {
             query = query.Where(x => x.CreatedAt < endExclusive.Value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim();
+            query = query.Where(x => x.ProductionWorkOrder != null &&
+                (x.ProductionWorkOrder.OrderNumber.Contains(term) ||
+                 (x.ProductionWorkOrder.ReleaseProductionOrderDetail != null &&
+                  ((x.ProductionWorkOrder.ReleaseProductionOrderDetail.LotNo != null && x.ProductionWorkOrder.ReleaseProductionOrderDetail.LotNo.Contains(term)) ||
+                   (x.ProductionWorkOrder.ReleaseProductionOrderDetail.ProjectNo != null && x.ProductionWorkOrder.ReleaseProductionOrderDetail.ProjectNo.Contains(term))))));
         }
 
         return query;

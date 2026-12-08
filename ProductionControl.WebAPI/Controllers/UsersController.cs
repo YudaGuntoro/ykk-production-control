@@ -1,3 +1,4 @@
+using ProductionControl.WebAPI.Services;
 using ProductionControl.Domain.Auth;
 using ProductionControl.Persistence.Context;
 using ProductionControl.Persistence.Services.Shared;
@@ -34,6 +35,7 @@ public class UsersController : ApiControllerBase
         _db = db;
     }
 
+    [RequirePageAccess(adminOnly: true)]
     [HttpGet]
     public async Task<IActionResult> GetUsers(
         [FromQuery] string? search,
@@ -95,6 +97,7 @@ public class UsersController : ApiControllerBase
         return ApiOk(roles);
     }
 
+    [RequirePageAccess(adminOnly: true)]
     [HttpPost("roles")]
     public async Task<IActionResult> CreateRole([FromBody] SaveRoleRequest request)
     {
@@ -132,6 +135,7 @@ public class UsersController : ApiControllerBase
         }
     }
 
+    [RequirePageAccess(adminOnly: true)]
     [HttpGet("roles/{roleId:int}/page-access")]
     public async Task<IActionResult> GetRolePageAccess(int roleId)
     {
@@ -160,6 +164,7 @@ public class UsersController : ApiControllerBase
         return ApiOk(rows);
     }
 
+    [RequirePageAccess(adminOnly: true)]
     [HttpPut("roles/{roleId:int}/page-access")]
     public async Task<IActionResult> SaveRolePageAccess(int roleId, [FromBody] SaveRolePageAccessRequest request)
     {
@@ -244,6 +249,7 @@ public class UsersController : ApiControllerBase
         return ApiOk(pageKeys);
     }
 
+    [RequirePageAccess(adminOnly: true)]
     [HttpPost]
     public async Task<IActionResult> CreateUser([FromBody] CreateUserRequest request)
     {
@@ -302,6 +308,7 @@ public class UsersController : ApiControllerBase
         }
     }
 
+    [RequirePageAccess(adminOnly: true)]
     [HttpPut("{id:int}")]
     public async Task<IActionResult> UpdateUser(int id, [FromBody] UpdateUserRequest request)
     {

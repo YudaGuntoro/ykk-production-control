@@ -15,12 +15,15 @@ public class ProductionGroupsController(ProductionGroupService service) : ApiCon
         return ApiOk(groups.Select(ToResponse).ToList());
     }
 
+    [RequirePageAccess("group_master")]
     [HttpPost]
     public Task<IActionResult> Create([FromBody] SaveGroupRequest request) => Save(null, request);
 
+    [RequirePageAccess("group_master")]
     [HttpPut("{id:int}")]
     public Task<IActionResult> Update(int id, [FromBody] SaveGroupRequest request) => Save(id, request);
 
+    [RequirePageAccess("group_master")]
     [HttpDelete("{id:int}")]
     public async Task<IActionResult> Delete(int id)
     {

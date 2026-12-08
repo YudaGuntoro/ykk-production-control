@@ -43,8 +43,9 @@ function getExportFileName(response: Response, fallback: string) {
   return fallback;
 }
 
-function buildExportQuery(status: CuttingListStatus | "ALL", mode: ProductionDateFilterMode, date: string, range: ProductionDateRange) {
+function buildExportQuery(status: CuttingListStatus | "ALL", mode: ProductionDateFilterMode, date: string, range: ProductionDateRange, search: string) {
   const params = new URLSearchParams();
+  if (search.trim()) params.set("search", search.trim());
 
   if (status !== "ALL") {
     params.set("status", status);
@@ -90,6 +91,12 @@ export default function CuttingListsPage() {
   const [dateFilter, setDateFilter] = useState("");
   const [dateRange, setDateRange] = useState<ProductionDateRange>({ startDate: "", endDate: "" });
   const [dateFilterResetKey, setDateFilterResetKey] = useState(0);
+  const [search, setSearch] = useState("");
+  const [loadedQuery, setLoadedQuery] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const debouncedSearch = useDebouncedValue(search);
+  const query = new URLSearchParams(debouncedSearch.trim() ? { search: debouncedSearch.trim() } : {}).toString();
+  const loading = loadedQuery !== query || search !== debouncedSearch;
   const [selectedItem, setSelectedItem] = useState<CuttingList | null>(null);
   const [exportingList, setExportingList] = useState(false);
   const [exportingId, setExportingId] = useState<number | null>(null);
@@ -99,10 +106,12 @@ export default function CuttingListsPage() {
   const debouncedDateRange = useDebouncedValue(dateRange);
 
   useEffect(() => {
-    void apiGet<CuttingList[]>("/api/production/cutting-lists")
-      .then(setItems)
-      .catch((err) => toast.error({ message: err instanceof Error ? err.message : "Failed to load data." }));
-  }, [toast]);
+    let active = true;
+    void apiGet<CuttingList[]>(`/api/production/cutting-lists?${query}`)
+      .then((data) => { if (active) { setItems(data); setLoadError(false); setLoadedQuery(query); } })
+      .catch((err) => { if (active) { setItems([]); setLoadError(true); setLoadedQuery(query); toast.error({ message: err instanceof Error ? err.message : "Failed to load data." }); } });
+    return () => { active = false; };
+  }, [query, toast]);
 
   const visibleItems = useMemo(
     () => items
@@ -150,7 +159,7 @@ export default function CuttingListsPage() {
 
     try {
       await downloadExport(
-        `/api/production/cutting-lists/export${buildExportQuery(statusFilter, dateFilterMode, dateFilter, dateRange)}`,
+        `/api/production/cutting-lists/export${buildExportQuery(statusFilter, dateFilterMode, dateFilter, dateRange, debouncedSearch)}`,
         `Production-History-${new Date().toISOString().slice(0, 10)}.xlsx`,
       );
       toast.success({ message: "Production history export downloaded." });
@@ -297,7 +306,7 @@ export default function CuttingListsPage() {
             <div><h2 className="font-bold text-slate-900 dark:text-white">Work Order History</h2><p className="mt-1 text-xs text-slate-400">Sorted by latest scanned time, newest first.</p></div>
             <button
               className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-[#107C41] px-4 text-sm font-bold text-white hover:bg-[#0b6535] disabled:cursor-not-allowed disabled:opacity-50"
-              disabled={exportingList}
+              disabled={exportingList || loading}
               onClick={() => void exportList()}
               type="button"
             >
@@ -307,14 +316,15 @@ export default function CuttingListsPage() {
               <span>{exportingList ? "Exporting..." : "Export List"}</span>
             </button>
           </div>
-          <div className="mt-5 grid items-end gap-4 sm:grid-cols-2 xl:grid-cols-[minmax(260px,360px)_minmax(180px,240px)_auto] xl:justify-start">
+          <div className="mt-5 grid items-end gap-4 sm:grid-cols-2 xl:grid-cols-[minmax(260px,360px)_minmax(240px,1fr)_minmax(180px,240px)_auto] xl:justify-start">
             <div><span className="mb-2 block text-xs font-bold text-slate-600 dark:text-slate-300">Date / Date Range</span><ProductionDateFilter date={dateFilter} mode={dateFilterMode} onClear={clearDateFilter} onDateChange={setDateFilter} onModeChange={setDateFilterMode} onRangeChange={setDateRange} range={dateRange} resetKey={dateFilterResetKey} fullWidth showClear={false} /></div>
+            <label className="block text-xs font-bold text-slate-600 dark:text-slate-300">Work Order / Lot / Project<input className="mt-2 h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-white" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search order, lot, or project" /></label>
             <label className="block text-xs font-bold text-slate-600 dark:text-slate-300">Status<select className="mt-2 h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-white" onChange={(event) => setStatusFilter(event.target.value as CuttingListStatus | "ALL")} value={statusFilter}>{statusOptions.map((status) => <option key={status} value={status}>{status === "ALL" ? "All Status" : status.replaceAll("_", " ")}</option>)}</select></label>
-            <button className="h-11 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-600 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800" type="button" onClick={() => { clearDateFilter(); setDateFilterMode("date"); setStatusFilter("ALL"); }}>Clear filters</button>
+            <button className="h-11 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-600 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800" type="button" onClick={() => { clearDateFilter(); setDateFilterMode("date"); setStatusFilter("ALL"); setSearch(""); }}>Clear filters</button>
           </div>
         </div>
         <div className="overflow-x-auto p-5">
-          <PaginatedTable><table className="production-table w-full min-w-[980px] border-separate border-spacing-0 text-left">
+          <PaginatedTable loading={loading}><table className="production-table w-full min-w-[980px] border-separate border-spacing-0 text-left">
             <thead className="text-[11px] uppercase tracking-wider text-white">
               <tr>
                 <th className="rounded-l-lg bg-[#0799c9] px-5 py-3">Lot No</th>
@@ -354,9 +364,9 @@ export default function CuttingListsPage() {
               ))}
             </tbody>
           </table></PaginatedTable>
-          {!visibleItems.length ? (
+          {!loading && !visibleItems.length ? (
             <div className="flex min-h-[360px] items-center justify-center px-5 py-12 lg:min-h-[calc(100vh-420px)]">
-              <p className="text-center text-sm text-slate-400 dark:text-slate-200">No production history found for the selected filter.</p>
+              <p className="text-center text-sm text-slate-400 dark:text-slate-200">{loadError ? "Failed to load work order history." : "No production history found for the selected filter."}</p>
             </div>
           ) : null}
         </div>

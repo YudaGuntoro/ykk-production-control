@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using ProductionControl.Domain.Auth;
 using ProductionControl.Persistence.Services.AuthService;
 
@@ -7,6 +8,7 @@ namespace ProductionControl.WebAPI.Controllers;
 
 [ApiController]
 [Route("api/auth")]
+[EnableRateLimiting("authentication")]
 public class AuthController : ApiControllerBase
 {
     private readonly IAuthService _service;

@@ -23,7 +23,7 @@ builder.Host.UseSerilog((context, loggerConfiguration) =>
 });
 
 // Add services to the container
-builder.Services.AddInfrastructure(builder.Configuration);
+builder.Services.AddInfrastructure(builder.Configuration, builder.Environment);
 
 // Build the application
 var app = builder.Build();
