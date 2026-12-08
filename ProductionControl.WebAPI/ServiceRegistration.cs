@@ -161,7 +161,8 @@ public static class ServiceRegistration
 
     public static void UseProductionControlApiPipeline(this WebApplication app)
     {
-        RepairProductionSchema(app);
+        if (app.Configuration.GetValue("SchemaRepair:Enabled", false))
+            RepairProductionSchema(app);
 
         if (app.Environment.IsDevelopment())
         {

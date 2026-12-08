@@ -17,11 +17,23 @@ Connection string:
 Server=127.0.0.1;Port=3306;User ID=root;Password=YOUR_PASSWORD;Database=db_production_control;SslMode=None;AllowPublicKeyRetrieval=True;
 ```
 
-Apply the schema:
+For a **new, empty database only**, apply the bootstrap schema:
 
 ```powershell
 mysql -h 127.0.0.1 -P 3306 -u root -pYOUR_PASSWORD db_production_control < database\production_control_monitoring.sql
 ```
+
+For an existing database, do not run the bootstrap or old migrations blindly.
+First run `database/preview_schema_check.sql` against the intended database and
+compare the result with the deployed application version. The update after preview
+commit `606d887` does not require a schema change if that version and its required
+schema are already installed. The check is read-only and covers the group and
+operator fields used by this update; it is not a complete schema audit.
+
+Automatic schema repair at API startup is disabled by default. The legacy repair
+can rename tables, update rows, and drop legacy tables or columns, so do not enable
+`SchemaRepair__Enabled` on an existing database without reviewing its code and
+backing up the database. Database changes must be reviewed and applied separately.
 
 ## API
 

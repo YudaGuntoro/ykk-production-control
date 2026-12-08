@@ -1132,13 +1132,13 @@ public class ProductionControlController : ApiControllerBase
         {
             var now = DateTime.Now;
             var shift = await GetCurrentShift(now);
-            if (shift is null) throw new InvalidOperationException("No active shift is scheduled at this time.");
+            if (shift is null) throw new ArgumentException("Tidak ada shift aktif saat ini.");
             var shiftDate = shift.StartSchedule > shift.FinishSchedule && now.TimeOfDay < shift.FinishSchedule ? now.Date.AddDays(-1) : now.Date;
             var shiftKey = $"{shift.Id}:{shiftDate:yyyy-MM-dd}";
             await using var transaction = await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
             var group = await _db.ProductionGroups.FromSqlInterpolated($"SELECT * FROM production_groups WHERE id = {groupId} FOR UPDATE")
                 .FirstOrDefaultAsync();
-            if (group is null || !group.IsActive) throw new InvalidOperationException("Group is not active or was not found.");
+            if (group is null || !group.IsActive) throw new ArgumentException("Group tidak aktif atau tidak ditemukan.");
             if (group.ActiveShiftKey != shiftKey)
             {
                 var current = await _db.ProductionActiveOperators.Where(x => x.GroupId == groupId && x.IsActive).ToListAsync();
@@ -1146,8 +1146,16 @@ public class ProductionControlController : ApiControllerBase
                 var memberIds = await _db.ProductionGroupMembers.Where(x => x.GroupId == groupId && x.PicCard != null && x.PicCard.IsActive).Select(x => x.PicCardId).ToListAsync();
                 foreach (var memberId in memberIds.OrderBy(x => x))
                     await _db.PicCards.FromSqlInterpolated($"SELECT * FROM operator_master WHERE Id = {memberId} FOR UPDATE").AsNoTracking().ToListAsync();
-                var otherGroupMemberIds = await _db.ProductionActiveOperators.Where(x => x.IsActive && x.GroupId != null && x.GroupId != groupId && memberIds.Contains(x.PicCardId) && _db.ProductionGroups.Any(g => g.Id == x.GroupId && g.ActiveShiftKey == shiftKey)).Select(x => x.PicCardId).ToListAsync();
-                if (otherGroupMemberIds.Count > 0) throw new InvalidOperationException("A default operator is already active in another group. Remove the operator from the other group first.");
+                var conflicts = await (from active in _db.ProductionActiveOperators.AsNoTracking()
+                    join other in _db.ProductionGroups.AsNoTracking() on active.GroupId equals other.Id
+                    join pic in _db.PicCards.AsNoTracking() on active.PicCardId equals pic.Id
+                    where active.IsActive && other.Id != groupId && memberIds.Contains(active.PicCardId) && other.ActiveShiftKey == shiftKey
+                    select new { pic.FullName, other.GroupCode }).Distinct().ToListAsync();
+                if (conflicts.Count > 0)
+                {
+                    var names = string.Join(", ", conflicts.Select(x => $"{x.FullName} ({x.GroupCode})"));
+                    throw new ArgumentException($"Group tidak dapat diaktifkan. Operator berikut masih aktif di group lain: {names}. Keluarkan operator dari group tersebut terlebih dahulu.");
+                }
                 var running = await _db.ProductionWorkOrders.Include(x => x.Operators).ThenInclude(x => x.PicCard).Where(x => x.GroupId == groupId && x.StatusMasterId == 2).ToListAsync();
                 var memberNames = await _db.PicCards.Where(x => memberIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.EmployeeNo + " - " + x.FullName);
                 foreach (var order in running)
@@ -1170,6 +1178,50 @@ public class ProductionControlController : ApiControllerBase
                 }
                 group.ActiveShiftKey = shiftKey;
                 await _db.SaveChangesAsync();
+            }
+            else
+            {
+                // Members assigned after the group was first activated should join the current shift.
+                // A member with a scan record in this shift was already handled, including manual removals.
+                var memberIds = await _db.ProductionGroupMembers
+                    .Where(x => x.GroupId == groupId && x.PicCard != null && x.PicCard.IsActive)
+                    .Select(x => x.PicCardId).ToListAsync();
+                var shiftStart = shiftDate.Add(shift.StartSchedule!.Value);
+                var handledIds = await _db.ProductionActiveOperators
+                    .Where(x => x.GroupId == groupId && x.ShiftMasterId == shift.Id && x.ScannedAt >= shiftStart && memberIds.Contains(x.PicCardId))
+                    .Select(x => x.PicCardId).Distinct().ToListAsync();
+                var newMemberIds = memberIds.Except(handledIds).OrderBy(x => x).ToList();
+                foreach (var memberId in newMemberIds)
+                    await _db.PicCards.FromSqlInterpolated($"SELECT * FROM operator_master WHERE Id = {memberId} FOR UPDATE").AsNoTracking().ToListAsync();
+                if (newMemberIds.Count > 0)
+                {
+                    var conflicts = await (from active in _db.ProductionActiveOperators.AsNoTracking()
+                        join other in _db.ProductionGroups.AsNoTracking() on active.GroupId equals other.Id
+                        join pic in _db.PicCards.AsNoTracking() on active.PicCardId equals pic.Id
+                        where active.IsActive && other.Id != groupId && newMemberIds.Contains(active.PicCardId) && other.ActiveShiftKey == shiftKey
+                        select new { pic.FullName, other.GroupCode }).Distinct().ToListAsync();
+                    if (conflicts.Count > 0)
+                    {
+                        var names = string.Join(", ", conflicts.Select(x => $"{x.FullName} ({x.GroupCode})"));
+                        throw new ArgumentException($"Group tidak dapat diaktifkan. Operator berikut masih aktif di group lain: {names}. Keluarkan operator dari group tersebut terlebih dahulu.");
+                    }
+                    var running = await _db.ProductionWorkOrders.Include(x => x.Operators)
+                        .Where(x => x.GroupId == groupId && x.StatusMasterId == 2).ToListAsync();
+                    var memberNames = await _db.PicCards.Where(x => newMemberIds.Contains(x.Id))
+                        .ToDictionaryAsync(x => x.Id, x => x.EmployeeNo + " - " + x.FullName);
+                    foreach (var memberId in newMemberIds)
+                    {
+                        var entry = new ProductionActiveOperator { GroupId = groupId, PicCardId = memberId, ShiftMasterId = shift.Id, IsActive = true, ScannedAt = now, CreatedAt = now, UpdatedAt = now };
+                        _db.ProductionActiveOperators.Add(entry);
+                        foreach (var order in running)
+                        {
+                            if (order.Operators.Any(x => x.PicCardId == memberId && x.IsActive)) continue;
+                            order.Operators.Add(new ProductionWorkOrderOperator { PicCardId = memberId, ProductionActiveOperator = entry, ShiftMasterId = shift.Id, IsActive = true, ScannedAt = now });
+                            AddLog(order.Id, ProductionActivityType.PIC_SCAN, $"Operator {memberNames[memberId]} joined group {group.GroupCode}");
+                        }
+                    }
+                    await _db.SaveChangesAsync();
+                }
             }
             await transaction.CommitAsync();
             var operators = await ActiveOperatorQuery().Where(x => x.GroupId == groupId).ToListAsync();
@@ -1199,7 +1251,14 @@ public class ProductionControlController : ApiControllerBase
             var pic = await FindActivePicCard(request.CardUid);
             if (pic is null) return ApiNotFound("Operator is not registered or the card is inactive.");
             if (await _db.ProductionActiveOperators.AnyAsync(x => x.GroupId == group.Id && x.PicCardId == pic.Id && x.IsActive))
-                throw new InvalidOperationException("Operator is already active in this group.");
+                throw new ArgumentException("Operator sudah aktif di group ini.");
+            var now = DateTime.Now;
+            var shift = await GetCurrentShift(now);
+            if (shift is null) throw new ArgumentException("Tidak ada shift aktif saat ini.");
+            var shiftDate = shift.StartSchedule > shift.FinishSchedule && now.TimeOfDay < shift.FinishSchedule ? now.Date.AddDays(-1) : now.Date;
+            var otherGroup = await FindOtherActiveOperatorGroup(pic.Id, group.Id, $"{shift.Id}:{shiftDate:yyyy-MM-dd}");
+            if (otherGroup is not null)
+                throw new ArgumentException($"{pic.FullName} masih aktif di group {otherGroup.GroupCode}, area {otherGroup.AreaName}. Lakukan check-out dari group tersebut, lalu tekan Check kembali.");
             var orders = await _db.ProductionWorkOrders.AsNoTracking().Include(x => x.ReleaseProductionOrderDetail)
                 .Where(x => x.GroupId == group.Id && x.StatusMasterId == 2)
                 .OrderBy(x => x.OrderNumber)
@@ -1236,17 +1295,18 @@ public class ProductionControlController : ApiControllerBase
 
             var now = DateTime.Now;
             var currentShift = await GetCurrentShift(now);
-            if (currentShift is null) throw new InvalidOperationException("No active shift is scheduled at this time.");
+            if (currentShift is null) throw new ArgumentException("Tidak ada shift aktif saat ini.");
             var currentShiftDate = currentShift.StartSchedule > currentShift.FinishSchedule && now.TimeOfDay < currentShift.FinishSchedule ? now.Date.AddDays(-1) : now.Date;
             var currentShiftKey = $"{currentShift.Id}:{currentShiftDate:yyyy-MM-dd}";
             if (!await _db.ProductionGroups.AnyAsync(x => x.Id == request.GroupId && x.ActiveShiftKey == currentShiftKey))
-                throw new InvalidOperationException("Activate the group for the current shift before scanning operators.");
-            if (await _db.ProductionActiveOperators.AnyAsync(x => x.PicCardId == pic.Id && x.IsActive && x.GroupId != null && x.GroupId != request.GroupId && _db.ProductionGroups.Any(g => g.Id == x.GroupId && g.ActiveShiftKey == currentShiftKey)))
-                throw new InvalidOperationException("Operator is already active in another group.");
+                throw new ArgumentException("Aktifkan group untuk shift saat ini sebelum menambahkan operator.");
+            var otherGroup = await FindOtherActiveOperatorGroup(pic.Id, request.GroupId.Value, currentShiftKey);
+            if (otherGroup is not null)
+                throw new ArgumentException($"{pic.FullName} masih aktif di group {otherGroup.GroupCode}, area {otherGroup.AreaName}. Lakukan check-out dari group tersebut, lalu tekan Check kembali.");
             var activeOperator = await _db.ProductionActiveOperators
                 .FirstOrDefaultAsync(x => x.PicCardId == pic.Id && x.IsActive && x.GroupId == request.GroupId);
             if (request.RequireNew && activeOperator is not null)
-                throw new InvalidOperationException("Operator is already active in this group.");
+                throw new ArgumentException("Operator sudah aktif di group ini.");
 
             if (activeOperator is null)
             {
@@ -1276,7 +1336,7 @@ public class ProductionControlController : ApiControllerBase
             var groupCode = await _db.ProductionGroups.Where(x => x.Id == request.GroupId).Select(x => x.GroupCode).FirstAsync();
             var runningOrders = await _db.ProductionWorkOrders.Include(x => x.Operators).Where(x => x.GroupId == request.GroupId && x.StatusMasterId == 2).ToListAsync();
             if (request.ExpectedWorkOrderIds is not null && !runningOrders.Select(x => x.Id).OrderBy(x => x).SequenceEqual(request.ExpectedWorkOrderIds.Distinct().OrderBy(x => x)))
-                throw new InvalidOperationException("Daftar WO berubah. Periksa kembali sebelum konfirmasi.");
+                throw new ArgumentException("Daftar WO berubah. Periksa kembali sebelum konfirmasi.");
             foreach (var runningOrder in runningOrders)
             {
                 if (runningOrder.Operators.Any(x => x.PicCardId == pic.Id && x.IsActive)) continue;
@@ -1295,6 +1355,15 @@ public class ProductionControlController : ApiControllerBase
             return ApiBadRequest(ex);
         }
     }
+
+    private sealed record ActiveOperatorGroup(string GroupCode, string AreaName);
+
+    private Task<ActiveOperatorGroup?> FindOtherActiveOperatorGroup(int picId, int groupId, string shiftKey) =>
+        (from active in _db.ProductionActiveOperators.AsNoTracking()
+         join g in _db.ProductionGroups.AsNoTracking() on active.GroupId equals g.Id
+         join area in _db.AreaMasters.AsNoTracking() on g.AreaMasterId equals area.Id
+         where active.PicCardId == picId && active.IsActive && g.Id != groupId && g.ActiveShiftKey == shiftKey
+         select new ActiveOperatorGroup(g.GroupCode, area.AreaName)).FirstOrDefaultAsync();
 
     [RequirePageAccess("production_control")]
     [HttpPost("active-operators/{id:long}/remove")]

@@ -49,8 +49,13 @@ export default function ProductionControlPage() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [selectedAreaMasterId, setSelectedAreaMasterId] = useState("");
   const [groups, setGroups] = useState<AreaGroup[]>([]);
+  const [groupsLoading, setGroupsLoading] = useState(true);
+  const [groupsError, setGroupsError] = useState(false);
+  const [groupsRefreshKey, setGroupsRefreshKey] = useState(0);
   const [selectedGroupId, setSelectedGroupId] = useState("");
   const [groupLoading, setGroupLoading] = useState(false);
+  const [groupActivationError, setGroupActivationError] = useState("");
+  const [activationRefreshKey, setActivationRefreshKey] = useState(0);
   const [statusFilter, setStatusFilter] = useState<ProductionWorkOrderStatus | "ALL">("ALL");
   const [orderNumberFilter, setOrderNumberFilter] = useState("");
   const [ordersPage, setOrdersPage] = useState(1);
@@ -63,6 +68,7 @@ export default function ProductionControlPage() {
   const [operatorCardUid, setOperatorCardUid] = useState("");
   const [addOperatorOpen, setAddOperatorOpen] = useState(false);
   const [operatorPreview, setOperatorPreview] = useState<OperatorPreview | null>(null);
+  const [operatorError, setOperatorError] = useState("");
   const [verifiedOperatorCode, setVerifiedOperatorCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [shiftPromptKey, setShiftPromptKey] = useState<string | null>(null);
@@ -123,23 +129,37 @@ export default function ProductionControlPage() {
     const activate = (initial: boolean) => {
       if (initial && active) { setGroupLoading(true); setActiveSummary(null); }
       return apiPost<ActiveOperatorSummary>(`/api/production/groups/${selectedGroupId}/activate`)
-        .then((summary) => { if (active) setActiveSummary(summary); })
-        .catch((err) => { if (active) toast.error({ message: err instanceof Error ? err.message : "Failed to activate group." }); })
+        .then((summary) => { if (active) { setActiveSummary(summary); setGroupActivationError(""); } })
+        .catch((err) => { if (active) { setActiveSummary(null); setGroupActivationError(err instanceof Error ? err.message : "Failed to activate group."); } })
         .finally(() => { if (active && initial) setGroupLoading(false); });
     };
     void Promise.resolve().then(() => { if (active) void activate(true); });
     const interval = window.setInterval(() => void activate(false), 60_000);
     return () => { active = false; window.clearInterval(interval); };
-  }, [selectedGroupId, toast]);
+  }, [selectedGroupId, activationRefreshKey]);
 
   useEffect(() => {
     let active = true;
+    let requestId = 0;
     if (!selectedAreaMasterId) return () => { active = false; };
-    apiGet<AreaGroup[]>(`/api/production/groups?areaId=${encodeURIComponent(selectedAreaMasterId)}&isActive=true`)
-      .then((items) => { if (active) setGroups(items); })
-      .catch((err) => { if (active) { setGroups([]); toast.error({ message: err instanceof Error ? err.message : "Failed to load groups." }); } });
-    return () => { active = false; };
-  }, [selectedAreaMasterId, toast]);
+    const refreshGroups = () => {
+      const currentRequest = ++requestId;
+      apiGet<AreaGroup[]>(`/api/production/groups?areaId=${encodeURIComponent(selectedAreaMasterId)}&isActive=true`)
+        .then((items) => {
+          if (active && currentRequest === requestId) { setGroups(items); setGroupsError(false); }
+        })
+        .catch(() => {
+          if (active && currentRequest === requestId) setGroupsError(true);
+        })
+        .finally(() => {
+          if (active && currentRequest === requestId) setGroupsLoading(false);
+        });
+    };
+    refreshGroups();
+    const interval = window.setInterval(refreshGroups, 30_000);
+    window.addEventListener("focus", refreshGroups);
+    return () => { active = false; window.clearInterval(interval); window.removeEventListener("focus", refreshGroups); };
+  }, [selectedAreaMasterId, groupsRefreshKey]);
 
   const selected = useMemo(
     () => orders.find((order) => order.id === selectedId) ?? null,
@@ -232,6 +252,7 @@ export default function ProductionControlPage() {
     }
 
     setBusy(true);
+    setOperatorError("");
     try {
       const result = await apiPost<OperatorPreview>("/api/production/active-operators/preview", { card_uid: cardUid, group_id: Number(selectedGroupId) });
       setOperatorPreview(result);
@@ -239,7 +260,7 @@ export default function ProductionControlPage() {
     } catch (err) {
       setOperatorPreview(null);
       setVerifiedOperatorCode("");
-      toast.error({ message: err instanceof Error ? err.message : "Failed to find operator." });
+      setOperatorError(err instanceof Error ? err.message : "Failed to find operator.");
     } finally {
       setBusy(false);
     }
@@ -248,6 +269,7 @@ export default function ProductionControlPage() {
   async function confirmAddOperator() {
     if (!operatorPreview || !verifiedOperatorCode || String(operatorPreview.group_id) !== selectedGroupId) return;
     setBusy(true);
+    setOperatorError("");
     try {
       const summary = await apiPost<ActiveOperatorSummary>("/api/production/active-operators/scan", { card_uid: verifiedOperatorCode, group_id: operatorPreview.group_id, require_new: true, expected_work_order_ids: operatorPreview.work_orders.map((order) => order.id) });
       setActiveSummary(summary);
@@ -258,7 +280,9 @@ export default function ProductionControlPage() {
       await load();
       toast.success({ message: "Operator added to the selected group." });
     } catch (err) {
-      toast.error({ message: err instanceof Error ? err.message : "Failed to add operator." });
+      setOperatorPreview(null);
+      setVerifiedOperatorCode("");
+      setOperatorError(err instanceof Error ? err.message : "Failed to add operator.");
     } finally { setBusy(false); }
   }
 
@@ -418,13 +442,14 @@ export default function ProductionControlPage() {
             </div>
             <form className="mt-4" onSubmit={(event) => void previewOperator(event)}>
               <label htmlFor="add-operator-card" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">Operator ID</label>
-              <div className="mt-2 flex gap-2"><input id="add-operator-card" autoFocus className={inputClass} disabled={busy} value={operatorCardUid} onChange={(event) => { setOperatorCardUid(event.target.value); setOperatorPreview(null); setVerifiedOperatorCode(""); }} placeholder="Scan card UID / employee no" /><button className={`${scanButtonClass} !w-auto`} disabled={busy || !operatorCardUid.trim()} type="submit">Check</button></div>
+              <div className="mt-2 flex gap-2"><input id="add-operator-card" autoFocus className={inputClass} disabled={busy} value={operatorCardUid} onChange={(event) => { setOperatorCardUid(event.target.value); setOperatorPreview(null); setVerifiedOperatorCode(""); setOperatorError(""); }} placeholder="Scan card UID / employee no" /><button className={`${scanButtonClass} !w-auto`} disabled={busy || !operatorCardUid.trim()} type="submit">Check</button></div>
             </form>
+            {operatorError ? <div role="alert" className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200"><p className="font-bold">Operator belum dapat ditambahkan</p><p className="mt-1">{operatorError}</p></div> : null}
             {operatorPreview ? <div className="mt-4 space-y-3">
               <div className="rounded-lg border border-cyan-200 bg-cyan-50 p-3 dark:border-cyan-800 dark:bg-cyan-950/30"><p className="text-xs font-bold uppercase text-cyan-700 dark:text-cyan-300">Operator</p><p className="mt-1 font-bold text-slate-900 dark:text-white">{operatorPreview.full_name}</p><p className="mt-1 text-xs text-slate-600 dark:text-slate-300">{operatorPreview.employee_no} / {operatorPreview.department}</p></div>
               <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-700"><p className="text-xs font-bold uppercase text-slate-500 dark:text-slate-300">WO yang sedang berjalan</p>{operatorPreview.work_orders.length ? <ul className="mt-2 max-h-36 space-y-1 overflow-y-auto text-sm text-slate-700 dark:text-slate-200">{operatorPreview.work_orders.map((order) => <li key={order.id}>{order.order_number}{order.lot_no ? ` / ${order.lot_no}` : ""}</li>)}</ul> : <p className="mt-2 text-sm text-slate-500">Tidak ada WO yang sedang berjalan pada group ini.</p>}<p className="mt-2 text-xs text-slate-400">Daftar WO dapat berubah sebelum konfirmasi.</p></div>
             </div> : null}
-            <div className="mt-5 flex justify-end gap-3"><button type="button" disabled={busy} className="h-10 rounded-lg border border-slate-300 px-4 text-sm font-bold text-slate-600 dark:border-slate-700 dark:text-slate-200" onClick={() => { setAddOperatorOpen(false); setOperatorCardUid(""); setOperatorPreview(null); setVerifiedOperatorCode(""); }}>Cancel</button><button type="button" disabled={busy || !operatorPreview} onClick={() => void confirmAddOperator()} className="h-10 rounded-lg bg-[#0799c9] px-5 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">Confirm</button></div>
+            <div className="mt-5 flex justify-end gap-3"><button type="button" disabled={busy} className="h-10 rounded-lg border border-slate-300 px-4 text-sm font-bold text-slate-600 dark:border-slate-700 dark:text-slate-200" onClick={() => { setAddOperatorOpen(false); setOperatorCardUid(""); setOperatorPreview(null); setVerifiedOperatorCode(""); setOperatorError(""); }}>Cancel</button><button type="button" disabled={busy || !operatorPreview} onClick={() => void confirmAddOperator()} className="h-10 rounded-lg bg-[#0799c9] px-5 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">Confirm</button></div>
           </div>
         </div>
       ) : null}
@@ -577,19 +602,23 @@ export default function ProductionControlPage() {
           <div className="order-2 grid content-start gap-4 sm:grid-cols-2 lg:border-l lg:border-slate-100 lg:pl-8 dark:lg:border-slate-800">
             <div>
               <label htmlFor="production-area" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">Area</label>
-              <select id="production-area" className={`${inputClass} mt-2`} disabled={areaMasters.length === 0 || busy} value={selectedAreaMasterId} onChange={(event) => { const areaId = event.target.value; try { window.localStorage.setItem(workstationAreaStorageKey, areaId); } catch { /* Storage may be unavailable. */ } setOrdersPage(1); setSelectedAreaMasterId(areaId); setSelectedGroupId(""); setActiveSummary(null); setGroupLoading(false); setGroups([]); }}>
+              <select id="production-area" className={`${inputClass} mt-2`} disabled={areaMasters.length === 0 || busy} value={selectedAreaMasterId} onChange={(event) => { const areaId = event.target.value; try { window.localStorage.setItem(workstationAreaStorageKey, areaId); } catch { /* Storage may be unavailable. */ } setOrdersPage(1); setSelectedAreaMasterId(areaId); setSelectedGroupId(""); setActiveSummary(null); setGroupActivationError(""); setGroupLoading(false); setGroups([]); setGroupsError(false); setGroupsLoading(true); }}>
                 {areaMasters.length === 0 ? <option value="">Area belum tersedia</option> : null}
                 {areaMasters.map((area) => <option key={area.id} value={String(area.id)}>{area.line_name || area.line_no}</option>)}
               </select>
             </div>
             <div>
               <label htmlFor="production-group" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">Group</label>
-              <select id="production-group" className={`${inputClass} mt-2`} value={selectedGroupId} onChange={(event) => { setOrdersPage(1); setActiveSummary(null); setGroupLoading(Boolean(event.target.value)); setSelectedGroupId(event.target.value); }} disabled={!selectedAreaMasterId || groups.length === 0 || busy}>
-                <option value="">{groups.length ? "Select Group" : "No groups available"}</option>
+              <select id="production-group" className={`${inputClass} mt-2`} value={selectedGroupId} onChange={(event) => { setOrdersPage(1); setActiveSummary(null); setGroupActivationError(""); setGroupLoading(Boolean(event.target.value)); setSelectedGroupId(event.target.value); }} disabled={!selectedAreaMasterId || groups.length === 0 || busy}>
+                <option value="">{groupsLoading ? "Loading groups..." : groupsError && !groups.length ? "Failed to load groups" : groups.length ? "Select Group" : "No groups available"}</option>
                 {groups.map((group) => <option key={group.id} value={String(group.id)}>{group.group_code}{group.group_name ? ` - ${group.group_name}` : ""}</option>)}
               </select>
             </div>
-              <p className="text-xs leading-5 text-slate-600 dark:text-slate-300 sm:col-span-2">{groupLoading ? "Loading group operators..." : "Operator aktif dan work order mengikuti group yang dipilih."}</p>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-5 text-slate-600 dark:text-slate-300 sm:col-span-2">
+                <p>{groupLoading ? "Loading group operators..." : groupsError ? "Gagal memuat daftar group. Coba muat ulang." : !groupsLoading && !groups.length ? "Tidak ada group aktif pada area ini." : "Operator aktif dan work order mengikuti group yang dipilih."}</p>
+                <button type="button" disabled={!selectedAreaMasterId || groupsLoading} onClick={() => { setGroupsLoading(true); setGroupsRefreshKey((key) => key + 1); }} className="font-semibold text-cyan-700 hover:underline disabled:opacity-50 dark:text-cyan-300">Muat ulang group</button>
+              </div>
+              {groupActivationError ? <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-300 sm:col-span-2"><p>{groupActivationError}</p><button type="button" className="mt-1 font-semibold underline" disabled={groupLoading} onClick={() => { setGroupLoading(true); setActivationRefreshKey((key) => key + 1); }}>Coba aktifkan lagi</button></div> : null}
           </div>
           <div className="contents">
           <form className="order-1" onSubmit={(event) => void scanOrderNumber(event)}>
@@ -637,7 +666,7 @@ export default function ProductionControlPage() {
             <p className="mt-1 text-xs text-slate-400 dark:text-slate-300">Current shift: {shiftText(activeSummary)}</p>
           </div>
           <div className="flex flex-col gap-2 sm:flex-row">
-          <button type="button" disabled={!canScanOperator || busy} onClick={() => { setOperatorCardUid(""); setOperatorPreview(null); setVerifiedOperatorCode(""); setAddOperatorOpen(true); }} className="h-9 rounded-md bg-[#0799c9] px-4 text-xs font-bold text-white hover:bg-[#087ea4] disabled:cursor-not-allowed disabled:opacity-40">+ Add Operator</button>
+          <button type="button" disabled={!canScanOperator || busy} onClick={() => { setOperatorCardUid(""); setOperatorPreview(null); setVerifiedOperatorCode(""); setOperatorError(""); setAddOperatorOpen(true); }} className="h-9 rounded-md bg-[#0799c9] px-4 text-xs font-bold text-white hover:bg-[#087ea4] disabled:cursor-not-allowed disabled:opacity-40">+ Add Operator</button>
           <button
             className="h-9 w-full rounded-md border border-rose-200 px-3 text-xs font-bold text-rose-600 hover:bg-rose-50 disabled:opacity-40 dark:border-rose-500/30 dark:text-rose-300 sm:w-auto"
             disabled={!activeOperators.length || busy}
