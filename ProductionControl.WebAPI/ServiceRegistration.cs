@@ -220,6 +220,7 @@ public static class ServiceRegistration
             }
 
             EnsureLineMasterColumns(connection);
+            EnsureLineHierarchy(connection);
 
             if (ColumnExists(connection, "production_work_orders", "area_master_id") &&
                 !ColumnExists(connection, "production_work_orders", "line_master_id"))
@@ -240,6 +241,39 @@ public static class ServiceRegistration
         {
             app.Logger.LogWarning(ex, "Production schema repair skipped.");
         }
+    }
+
+    private static void EnsureLineHierarchy(System.Data.Common.DbConnection connection)
+    {
+        ExecuteNonQuery(connection, """
+            CREATE TABLE IF NOT EXISTS production_lines (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                name VARCHAR(50) NOT NULL,
+                UNIQUE KEY uq_production_lines_name (name)
+            );
+            INSERT INTO production_lines (name)
+            SELECT seed.name FROM (SELECT 'LINE 1' AS name UNION ALL SELECT 'LINE 2') AS seed
+            WHERE NOT EXISTS (SELECT 1 FROM production_lines);
+            """);
+        AddColumnIfMissing(connection, "line_master", "parent_line_id", "INT NULL");
+        if (!ConstraintExists(connection, "line_master", "fk_area_parent_line"))
+            ExecuteNonQuery(connection, "ALTER TABLE line_master ADD CONSTRAINT fk_area_parent_line FOREIGN KEY (parent_line_id) REFERENCES production_lines(id);");
+
+        // Earlier installations use different names for the global Area Name index.
+        var indexes = new List<string>();
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = """
+                SELECT INDEX_NAME FROM information_schema.STATISTICS
+                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'line_master' AND NON_UNIQUE = 0
+                GROUP BY INDEX_NAME HAVING COUNT(*) = 1 AND MAX(COLUMN_NAME) = 'line_name';
+                """;
+            using var reader = command.ExecuteReader();
+            while (reader.Read()) indexes.Add(reader.GetString(0));
+        }
+        AddUniqueIndexIfMissing(connection, "line_master", "uq_area_parent_name", "(`parent_line_id`, `line_name`)");
+        foreach (var index in indexes)
+            ExecuteNonQuery(connection, $"ALTER TABLE line_master DROP INDEX `{index.Replace("`", "``")}`;");
     }
 
     private static void EnsureProductionWorkOrderSchema(System.Data.Common.DbConnection connection)

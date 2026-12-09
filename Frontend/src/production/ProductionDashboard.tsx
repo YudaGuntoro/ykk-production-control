@@ -290,7 +290,7 @@ export default function ProductionDashboard() {
               <select id="dashboard-area" className="mt-1.5 h-11 w-full rounded-lg border border-gray-300 bg-white px-4 text-sm font-semibold text-gray-900 shadow-sm dark:border-gray-700 dark:bg-gray-900 dark:text-white" value={areaId} onChange={(event) => setAreaId(event.target.value)}>
                 <option value="">All Areas</option>
                 <option value="-1">Unassigned Area</option>
-                {areas.map((area) => <option key={area.id} value={area.id}>{area.line_name || area.line_no}{area.is_active ? "" : " (Inactive)"}</option>)}
+                {areas.map((area) => <option key={area.id} value={area.id}>{area.parent_line_name || "Line belum diisi"} / {area.line_name || area.line_no}{area.is_active ? "" : " (Inactive)"}</option>)}
               </select>
             </label>
             <ProductionDatePicker label="Start Date" onChange={setStartDate} value={startDate} />

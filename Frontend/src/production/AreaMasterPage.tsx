@@ -7,12 +7,13 @@ import UpdateActionButton from "./UpdateActionButton";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useToast } from "@/context/ToastContext";
 import { apiGet, apiPost, apiPut } from "@/lib/api";
-import type { AreaMaster } from "./types";
+import type { AreaMaster, ProductionLine } from "./types";
 
 const inputClass =
   "h-11 w-full rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-800 placeholder:text-slate-500 outline-none focus:border-[#0799c9] focus:ring-2 focus:ring-cyan-500/10 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-600 dark:bg-slate-950 dark:text-slate-50 dark:placeholder:text-slate-300";
 
 const emptyForm = {
+  parent_line_id: "",
   line_no: "",
   line_name: "",
   description: "",
@@ -23,6 +24,7 @@ type AreaForm = typeof emptyForm;
 
 function toForm(item: AreaMaster): AreaForm {
   return {
+    parent_line_id: item.parent_line_id?.toString() ?? "",
     line_no: item.line_no,
     line_name: item.line_name,
     description: item.description ?? "",
@@ -32,6 +34,7 @@ function toForm(item: AreaMaster): AreaForm {
 
 export default function AreaMasterPage() {
   const toast = useToast();
+  const [lines, setLines] = useState<ProductionLine[]>([]);
   const [items, setItems] = useState<AreaMaster[]>([]);
   const [form, setForm] = useState<AreaForm>(emptyForm);
   const [editing, setEditing] = useState<AreaMaster | null>(null);
@@ -40,7 +43,12 @@ export default function AreaMasterPage() {
 
   const load = useCallback(async () => {
     try {
-      setItems(await apiGet<AreaMaster[]>("/api/production/line-master?page=1&pageSize=100"));
+      const [areas, productionLines] = await Promise.all([
+        apiGet<AreaMaster[]>("/api/production/line-master?page=1&pageSize=100"),
+        apiGet<ProductionLine[]>("/api/production/production-lines"),
+      ]);
+      setItems(areas);
+      setLines(productionLines);
     } catch (err) {
       toast.error({ message: err instanceof Error ? err.message : "Failed to load area master." });
     }
@@ -69,6 +77,7 @@ export default function AreaMasterPage() {
     setBusy(true);
     try {
       await apiPost<AreaMaster>("/api/production/line-master", {
+        parent_line_id: form.parent_line_id ? Number(form.parent_line_id) : null,
         line_no: form.line_no.trim(),
         line_name: form.line_name.trim(),
         description: form.description.trim() || null,
@@ -96,6 +105,7 @@ export default function AreaMasterPage() {
     setBusy(true);
     try {
       await apiPut<AreaMaster>(`/api/production/line-master/${editing.id}`, {
+        parent_line_id: editForm.parent_line_id ? Number(editForm.parent_line_id) : null,
         line_no: editForm.line_no.trim(),
         line_name: editForm.line_name.trim(),
         description: editForm.description.trim() || null,
@@ -140,6 +150,13 @@ export default function AreaMasterPage() {
 
             <div className="grid gap-4 p-5 md:grid-cols-2">
               <label className="block">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">Line</span>
+                <select className={`${inputClass} mt-2`} disabled={busy} value={editForm.parent_line_id} onChange={(event) => updateEditForm("parent_line_id", event.target.value)}>
+                  <option value="">Line belum diisi</option>
+                  {lines.map((line) => <option key={line.id} value={line.id}>{line.name}</option>)}
+                </select>
+              </label>
+              <label className="block">
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">Area No</span>
                 <input className={`${inputClass} mt-2 font-mono uppercase`} disabled={busy} onChange={(event) => updateEditForm("line_no", event.target.value)} value={editForm.line_no} />
               </label>
@@ -172,15 +189,22 @@ export default function AreaMasterPage() {
       <div>
         <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#0799c9]">Master Data</p>
         <h1 className="mt-2 text-2xl font-black text-slate-900 dark:text-white">Area Master</h1>
-        <p className="mt-1 text-sm text-slate-500 dark:text-slate-300">Master area untuk kebutuhan produksi.</p>
+        <p className="mt-1 text-sm text-slate-500 dark:text-slate-300">Hierarki produksi: Line → Area → Grup. Pilih Line pada setiap Area; data lama tetap dapat digunakan saat Line belum diisi.</p>
       </div>
 
       <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div>
           <h2 className="font-bold text-slate-900 dark:text-white">Tambah Area</h2>
-          <p className="mt-1 text-xs text-slate-400 dark:text-slate-300">Area No harus unik dan akan disimpan uppercase.</p>
+          <p className="mt-1 text-xs text-slate-400 dark:text-slate-300">Area No harus unik (contoh L1-ASSY dan L2-ASSY). Nama Area boleh sama pada Line berbeda.</p>
         </div>
-        <form className="mt-4 grid gap-4 lg:grid-cols-[0.8fr_1fr_1.4fr_auto]" onSubmit={(event) => void createArea(event)}>
+        <form className="mt-4 grid gap-4 lg:grid-cols-5" onSubmit={(event) => void createArea(event)}>
+              <label className="block">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">Line</span>
+                <select className={`${inputClass} mt-2`} disabled={busy} value={form.parent_line_id} onChange={(event) => updateForm("parent_line_id", event.target.value)}>
+                  <option value="">Line belum diisi</option>
+                  {lines.map((line) => <option key={line.id} value={line.id}>{line.name}</option>)}
+                </select>
+              </label>
           <label className="block">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">Area No</span>
             <input
@@ -232,6 +256,7 @@ export default function AreaMasterPage() {
             <thead className="text-[11px] uppercase tracking-wider text-white">
               <tr>
                 <th className="rounded-l-lg bg-[#0799c9] px-5 py-3">Area No</th>
+                <th className="bg-[#0799c9] px-4 py-3">Line</th>
                 <th className="bg-[#0799c9] px-4 py-3">Area Name</th>
                 <th className="bg-[#0799c9] px-4 py-3">Description</th>
                 <th className="bg-[#0799c9] px-4 py-3">Status</th>
@@ -242,6 +267,7 @@ export default function AreaMasterPage() {
               {items.map((item) => (
                 <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50" key={item.id}>
                   <td className="px-5 py-4 font-mono text-xs font-bold text-slate-700 dark:text-slate-200">{item.line_no}</td>
+                  <td className="px-4 py-4 text-sm text-slate-700 dark:text-slate-200">{item.parent_line_name || "Line belum diisi"}</td>
                   <td className="px-4 py-4 text-sm font-black text-slate-900 dark:text-white">{item.line_name}</td>
                   <td className="px-4 py-4 text-xs font-semibold text-slate-500 dark:text-slate-300">{item.description || "-"}</td>
                   <td className="px-4 py-4">

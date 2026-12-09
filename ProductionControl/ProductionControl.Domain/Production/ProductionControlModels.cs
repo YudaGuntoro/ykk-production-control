@@ -159,8 +159,23 @@ public class ShiftMaster
     public DateTime CreatedAt { get; set; } = DateTime.Now;
 }
 
+public class ProductionLine
+{
+    [JsonPropertyName("id")]
+    public int Id { get; set; }
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+}
+
 public class AreaMaster
 {
+    [JsonPropertyName("parent_line_id")]
+    public int? ParentLineId { get; set; }
+    [JsonIgnore]
+    public ProductionLine? ParentLine { get; set; }
+    [JsonPropertyName("parent_line_name")]
+    public string? ParentLineName => ParentLine?.Name;
+
     [JsonPropertyName("id")]
     public int Id { get; set; }
 
@@ -326,6 +341,9 @@ public class ReleaseProductionOrderDetail
 
 public class CuttingListResponse
 {
+    [JsonPropertyName("workstation_line")]
+    public string? WorkstationLine { get; set; }
+
     [JsonPropertyName("id")]
     public int Id { get; set; }
 
@@ -743,6 +761,12 @@ public class ProductionWorkOrderResponse
     [JsonPropertyName("line_name")]
     public string? AreaName { get; set; }
 
+    [JsonPropertyName("parent_line_id")]
+    public int? ParentLineId { get; set; }
+
+    [JsonPropertyName("parent_line_name")]
+    public string? ParentLineName { get; set; }
+
     [JsonPropertyName("operators")]
     public List<ProductionOperatorResponse> Operators { get; set; } = [];
 
@@ -1100,6 +1124,12 @@ public class UpdateShiftMasterRequest
 
 public class SaveAreaMasterRequest
 {
+    private int? _parentLineId;
+    [JsonPropertyName("parent_line_id")]
+    public int? ParentLineId { get => _parentLineId; set { _parentLineId = value; ParentLineSpecified = true; } }
+    [JsonIgnore]
+    public bool ParentLineSpecified { get; private set; }
+
     [JsonPropertyName("line_no")]
     public string? LineNo { get; set; }
 

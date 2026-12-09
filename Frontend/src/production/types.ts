@@ -5,6 +5,8 @@ export type ProductionWorkOrderStatus =
   | "FINISH";
 
 export type ProductionWorkOrder = {
+  parent_line_id?: number | null;
+  parent_line_name?: string | null;
   id: number;
   group_id?: number | null;
   group_code?: string | null;
@@ -150,7 +152,11 @@ export type ShiftMaster = {
   created_at: string;
 };
 
+export type ProductionLine = { id: number; name: string };
+
 export type AreaMaster = {
+  parent_line_id?: number | null;
+  parent_line_name?: string | null;
   id: number;
   line_no: string;
   line_name: string;

@@ -49,6 +49,7 @@ public class ProductionGroupsController(ProductionGroupService service) : ApiCon
     private static object ToResponse(ProductionGroup group) => new {
         id = group.Id, group_code = group.GroupCode, group_name = group.GroupName,
         area_master_id = group.AreaMasterId, area_name = group.AreaMaster?.AreaName,
+        parent_line_id = group.AreaMaster?.ParentLineId, parent_line_name = group.AreaMaster?.ParentLineName,
         workstation = group.Workstation, is_active = group.IsActive,
         members = group.Members.Select(x => new { id = x.PicCardId, name = x.PicCard?.FullName, employee_no = x.PicCard?.EmployeeNo }).ToList()
     };

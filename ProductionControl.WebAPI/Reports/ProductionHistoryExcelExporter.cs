@@ -12,7 +12,7 @@ public sealed class ProductionHistoryExcelExporter
     private const string SheetName = "Production History";
     private const string DetailSheetName = "Production Detail";
     private const int HeaderRow = 5;
-    private const int ColumnCount = 16;
+    private const int ColumnCount = 18;
     private const int DetailColumnCount = 8;
     private const string PrimaryBlue = "#0B5CAD";
     private const string DarkBlue = "#073B73";
@@ -30,7 +30,9 @@ public sealed class ProductionHistoryExcelExporter
         "Order No",
         "Lot No",
         "Weight",
+        "Area",
         "Line",
+        "Group",
         "Status",
         "Scanned Date",
         "Start WO",
@@ -106,7 +108,7 @@ public sealed class ProductionHistoryExcelExporter
         worksheet.Columns(1, ColumnCount).Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
         worksheet.Columns(1, ColumnCount).AdjustToContents();
         worksheet.Column(6).Style.NumberFormat.Format = "#,##0.000";
-        worksheet.Columns(9, 11).Style.DateFormat.Format = "dd mmm yyyy hh:mm";
+        worksheet.Columns(11, 13).Style.DateFormat.Format = "dd mmm yyyy hh:mm";
         worksheet.Column(6).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
         worksheet.Columns(1, 1).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
         worksheet.SheetView.FreezeRows(HeaderRow);
@@ -162,7 +164,9 @@ public sealed class ProductionHistoryExcelExporter
         WriteDetailField(worksheet, 7, 5, "Order No", row.OrderNumber ?? "-");
         WriteDetailField(worksheet, 8, 1, "Lot No", row.LotNo ?? "-");
         WriteDetailField(worksheet, 8, 5, "Weight", row.Weight?.ToString("#,##0.000") ?? "-");
-        WriteDetailField(worksheet, 9, 1, "Line", row.LineCode);
+        WriteDetailField(worksheet, 9, 1, "Area", row.LineCode);
+        WriteDetailField(worksheet, 10, 1, "Line", string.IsNullOrWhiteSpace(row.WorkstationLine) ? "-" : row.WorkstationLine);
+        WriteDetailField(worksheet, 9, 5, "Group", string.IsNullOrWhiteSpace(row.GroupCode) ? "-" : row.GroupCode);
 
         WriteDetailSectionTitle(worksheet, 12, "Timeline");
         WriteTimelineHeader(worksheet, 13);
@@ -209,15 +213,17 @@ public sealed class ProductionHistoryExcelExporter
             worksheet.Cell(excelRow, 5).Value = row.LotNo ?? "-";
             worksheet.Cell(excelRow, 6).Value = row.Weight;
             worksheet.Cell(excelRow, 7).Value = row.LineCode;
-            worksheet.Cell(excelRow, 8).Value = row.Status.ToString().Replace("_", " ");
-            worksheet.Cell(excelRow, 9).Value = row.CreatedAt;
-            worksheet.Cell(excelRow, 10).Value = row.StartedAt;
-            worksheet.Cell(excelRow, 11).Value = row.CompletedAt;
-            worksheet.Cell(excelRow, 12).Value = FormatOperators(row.Operators);
-            worksheet.Cell(excelRow, 13).Value = FormatOperators(row.StartOperators);
-            worksheet.Cell(excelRow, 14).Value = FormatOperators(row.FinishOperators);
-            worksheet.Cell(excelRow, 15).Value = FormatOperatorEvents(row.OperatorHistory, false);
-            worksheet.Cell(excelRow, 16).Value = FormatOperatorEvents(row.OperatorHistory, true);
+            worksheet.Cell(excelRow, 8).Value = string.IsNullOrWhiteSpace(row.WorkstationLine) ? "-" : row.WorkstationLine;
+            worksheet.Cell(excelRow, 9).Value = string.IsNullOrWhiteSpace(row.GroupCode) ? "-" : row.GroupCode;
+            worksheet.Cell(excelRow, 10).Value = row.Status.ToString().Replace("_", " ");
+            worksheet.Cell(excelRow, 11).Value = row.CreatedAt;
+            worksheet.Cell(excelRow, 12).Value = row.StartedAt;
+            worksheet.Cell(excelRow, 13).Value = row.CompletedAt;
+            worksheet.Cell(excelRow, 14).Value = FormatOperators(row.Operators);
+            worksheet.Cell(excelRow, 15).Value = FormatOperators(row.StartOperators);
+            worksheet.Cell(excelRow, 16).Value = FormatOperators(row.FinishOperators);
+            worksheet.Cell(excelRow, 17).Value = FormatOperatorEvents(row.OperatorHistory, false);
+            worksheet.Cell(excelRow, 18).Value = FormatOperatorEvents(row.OperatorHistory, true);
 
             if (index % 2 == 1)
             {

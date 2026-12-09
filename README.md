@@ -77,3 +77,36 @@ Core endpoints:
 - `GET|POST /api/production/cutting-lists`
 - `GET /api/production/pic-cards`
 - `GET /api/production/activity-logs`
+
+
+## Line → Area → Grup (2026-12-09)
+
+Line produksi disimpan dalam `production_lines`, dengan data awal **LINE 1** dan **LINE 2**.
+Tabel/API lama `line_master` tetap berarti **Area**. Kolom tambahan `parent_line_id`
+menghubungkan Area ke Line; ID Area, relasi Grup, dan work order lama dipertahankan.
+Nama Area boleh sama pada Line berbeda, tetapi Area No dan Group Code tetap unik secara global.
+
+Langkah admin setelah pembaruan:
+
+1. Buka **Area Master**, edit Area lama, lalu pilih Line yang sesuai. Area lama awalnya
+   berstatus **Line belum diisi** dan tetap dapat dipakai; tidak ada pemetaan otomatis.
+2. Jika Assy Outer ada pada dua Line, gunakan dua entri Area, misalnya
+   `L1-ASSY` / Assy Outer / LINE 1 dan `L2-ASSY` / Assy Outer / LINE 2.
+   Cukup petakan entri lama ke salah satu Line dan buat entri baru untuk Line lainnya.
+3. Di **Group Master**, pilih Line lalu Area yang sesuai. Grup lama tetap terhubung ke
+   Area lamanya; buat atau pindahkan Grup sesuai pemetaan yang dikonfirmasi user.
+   Gunakan kode Grup berbeda jika Grup baru memiliki nama yang sama.
+
+Jika `SchemaRepair:Enabled` bernilai `true`, saat API dimulai schema repair menambahkan
+tabel, kolom, foreign key, serta index nama Area per Line secara idempotent. Jika fitur
+ini nonaktif (default), jalankan migrasi manual:
+`ProductionControl/ProductionControl.Persistence/Migrations/20261209_001_line_area_hierarchy.sql`.
+Jalankan migrasi sebelum frontend/backend baru digunakan bersama. API lama yang tidak
+mengirim `parent_line_id` saat update tetap mempertahankan Line; `null` eksplisit mengosongkannya.
+Line pada tampilan work order mengikuti pemetaan Area saat ini, bukan snapshot historis.
+
+Pemeriksaan integrasi menggunakan MySQL lokal dan database sementara terpisah:
+set environment variable `LINE_TEST_MYSQL` ke koneksi lokal dengan izin CREATE DATABASE,
+lalu jalankan `dotnet run --project tools/LineHierarchyChecks/LineHierarchyChecks.csproj`
+dari root repo. Pemeriksaan mencakup migrasi berulang, referensi lama, nama Area lintas
+Line, penolakan duplikat/Line tidak valid, dan kompatibilitas payload lama.

@@ -1,11 +1,12 @@
 "use client";
 
 import DetailActionButton from "./DetailActionButton";
+import RemainsHistoryPanel from "./RemainsHistoryPanel";
 
 import { FormEvent, KeyboardEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { useToast } from "@/context/ToastContext";
 import { apiGet, apiPost } from "@/lib/api";
-import type { ActiveOperatorSummary, AreaMaster, ProductionActiveOperator, ProductionWorkOrder, ProductionWorkOrderStatus } from "./types";
+import type { ActiveOperatorSummary, AreaMaster, ProductionActiveOperator, ProductionLine, ProductionWorkOrder, ProductionWorkOrderStatus } from "./types";
 import { dateValueToParam, formatDateTime, isDateMatchFilter, ProductionDateFilter, StatusBadge, statusStyles, todayParam, useDebouncedValue, type ProductionDateFilterMode, type ProductionDateRange } from "./ui";
 
 const inputClass =
@@ -46,10 +47,12 @@ export default function ProductionControlPage() {
   const [orders, setOrders] = useState<ProductionWorkOrder[]>([]);
   const [activeSummary, setActiveSummary] = useState<ActiveOperatorSummary | null>(null);
   const [areaMasters, setAreaMasters] = useState<AreaMaster[]>([]);
+  const [lines, setLines] = useState<ProductionLine[]>([]);
+  const [selectedLineId, setSelectedLineId] = useState("");
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [selectedAreaMasterId, setSelectedAreaMasterId] = useState("");
   const [groups, setGroups] = useState<AreaGroup[]>([]);
-  const [groupsLoading, setGroupsLoading] = useState(true);
+  const [groupsLoading, setGroupsLoading] = useState(false);
   const [groupsError, setGroupsError] = useState(false);
   const [groupsRefreshKey, setGroupsRefreshKey] = useState(0);
   const [selectedGroupId, setSelectedGroupId] = useState("");
@@ -107,13 +110,21 @@ export default function ProductionControlPage() {
 
   const loadAreaMasters = useCallback(async () => {
     try {
-      const areas = await apiGet<AreaMaster[]>("/api/production/line-master?page=1&pageSize=100&isActive=true");
+      const [areas, productionLines] = await Promise.all([
+        apiGet<AreaMaster[]>("/api/production/line-master?page=1&pageSize=100&isActive=true"),
+        apiGet<ProductionLine[]>("/api/production/production-lines"),
+      ]);
       const sortedAreas = [...areas].sort((left, right) => left.id - right.id);
       setAreaMasters(sortedAreas);
+      setLines(productionLines);
       let savedAreaId: string | null = null;
       try { savedAreaId = window.localStorage.getItem(workstationAreaStorageKey); } catch { /* Storage may be unavailable. */ }
       const savedArea = sortedAreas.find((area) => String(area.id) === savedAreaId);
-      setSelectedAreaMasterId(savedArea ? String(savedArea.id) : sortedAreas[0] ? String(sortedAreas[0].id) : "");
+      if (savedArea) {
+        setSelectedLineId(savedArea.parent_line_id ? String(savedArea.parent_line_id) : "unassigned");
+        setSelectedAreaMasterId(String(savedArea.id));
+        setGroupsLoading(true);
+      }
     } catch (err) {
       toast.error({ message: err instanceof Error ? err.message : "Failed to load area master." });
     }
@@ -160,6 +171,23 @@ export default function ProductionControlPage() {
     window.addEventListener("focus", refreshGroups);
     return () => { active = false; window.clearInterval(interval); window.removeEventListener("focus", refreshGroups); };
   }, [selectedAreaMasterId, groupsRefreshKey]);
+
+  const availableAreas = areaMasters.filter((area) =>
+    selectedLineId === "unassigned" ? !area.parent_line_id : selectedLineId !== "" && String(area.parent_line_id) === selectedLineId
+  );
+
+  function clearAreaSelection() {
+    try { window.localStorage.removeItem(workstationAreaStorageKey); } catch { /* Storage may be unavailable. */ }
+    setOrdersPage(1);
+    setSelectedAreaMasterId("");
+    setSelectedGroupId("");
+    setActiveSummary(null);
+    setGroupActivationError("");
+    setGroupLoading(false);
+    setGroups([]);
+    setGroupsError(false);
+    setGroupsLoading(false);
+  }
 
   const selected = useMemo(
     () => orders.find((order) => order.id === selectedId) ?? null,
@@ -348,7 +376,7 @@ export default function ProductionControlPage() {
     if (!selectedGroupId || groupLoading || !activeSummary) return "Pilih group terlebih dahulu.";
     if (selected.group_id && selected.group_id !== Number(selectedGroupId)) return "Pilih group yang sesuai dengan work order ini.";
     if (activeOperators.length < 1) return "Tidak boleh Start karena belum ada operator aktif. Scan minimal 1 operator terlebih dahulu.";
-    if (!selectedAreaMasterId) return "Area kerja belum tersedia. Tambahkan Area Master terlebih dahulu.";
+    if (!selectedAreaMasterId) return "Pilih Line dan Area kerja terlebih dahulu.";
     if (selected.status === "IN_PROGRESS") return "Tidak boleh Start karena Order Number sudah berjalan.";
     if (selected.status === "FINISH") return "Tidak boleh Start karena Order Number sudah finish.";
     return null;
@@ -437,7 +465,7 @@ export default function ProductionControlPage() {
             <h2 id="add-operator-title" className="text-lg font-bold text-slate-900 dark:text-white">Add Operator</h2>
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Scan ID untuk memeriksa operator sebelum ditambahkan.</p>
             <div className="mt-4 grid grid-cols-2 gap-3 rounded-lg bg-slate-50 p-3 text-sm dark:bg-slate-800">
-              <div><p className="text-xs text-slate-500 dark:text-slate-400">Area</p><p className="mt-1 font-bold text-slate-800 dark:text-white">{areaMasters.find((area) => String(area.id) === selectedAreaMasterId)?.line_name || "-"}</p></div>
+              <div><p className="text-xs text-slate-500 dark:text-slate-400">Area</p><p className="mt-1 font-bold text-slate-800 dark:text-white">{areaMasters.find((area) => String(area.id) === selectedAreaMasterId)?.parent_line_name || "Line belum diisi"} / {areaMasters.find((area) => String(area.id) === selectedAreaMasterId)?.line_name || "-"}</p></div>
               <div><p className="text-xs text-slate-500 dark:text-slate-400">Group</p><p className="mt-1 font-bold text-slate-800 dark:text-white">{groups.find((group) => String(group.id) === selectedGroupId)?.group_code || "-"}</p></div>
             </div>
             <form className="mt-4" onSubmit={(event) => void previewOperator(event)}>
@@ -596,15 +624,23 @@ export default function ProductionControlPage() {
         <div className="flex items-center gap-3 border-b border-slate-200 bg-slate-50 px-5 py-4 dark:border-slate-700 dark:bg-slate-800/50 sm:px-6">
           <span className="flex h-10 w-10 shrink-0 items-center justify-center text-cyan-700 dark:text-cyan-400" aria-hidden="true"><svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M4 7V4h3m10 0h3v3M4 17v3h3m10 0h3v-3M4 12h16" /></svg></span>
           <div><h2 className="text-sm font-bold text-slate-900 dark:text-white">Workstation Operations</h2>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Choose an area and group, then scan the lot.</p></div>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Choose a line, area and group, then scan the lot.</p></div>
         </div>
         <div className="grid gap-6 p-5 sm:p-6 lg:grid-cols-2 lg:gap-8">
-          <div className="order-2 grid content-start gap-4 sm:grid-cols-2 lg:border-l lg:border-slate-100 lg:pl-8 dark:lg:border-slate-800">
+          <div className="order-2 grid content-start gap-4 sm:grid-cols-3 lg:border-l lg:border-slate-100 lg:pl-8 dark:lg:border-slate-800">
+            <div>
+              <label htmlFor="production-line" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">Line</label>
+              <select id="production-line" className={`${inputClass} mt-2`} disabled={busy} value={selectedLineId} onChange={(event) => { clearAreaSelection(); setSelectedLineId(event.target.value); }}>
+                <option value="">Select Line</option>
+                {lines.map((line) => <option key={line.id} value={line.id}>{line.name}</option>)}
+                {areaMasters.some((area) => !area.parent_line_id) && <option value="unassigned">Line belum diisi</option>}
+              </select>
+            </div>
             <div>
               <label htmlFor="production-area" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">Area</label>
-              <select id="production-area" className={`${inputClass} mt-2`} disabled={areaMasters.length === 0 || busy} value={selectedAreaMasterId} onChange={(event) => { const areaId = event.target.value; try { window.localStorage.setItem(workstationAreaStorageKey, areaId); } catch { /* Storage may be unavailable. */ } setOrdersPage(1); setSelectedAreaMasterId(areaId); setSelectedGroupId(""); setActiveSummary(null); setGroupActivationError(""); setGroupLoading(false); setGroups([]); setGroupsError(false); setGroupsLoading(true); }}>
-                {areaMasters.length === 0 ? <option value="">Area belum tersedia</option> : null}
-                {areaMasters.map((area) => <option key={area.id} value={String(area.id)}>{area.line_name || area.line_no}</option>)}
+              <select id="production-area" className={`${inputClass} mt-2`} disabled={!selectedLineId || availableAreas.length === 0 || busy} value={selectedAreaMasterId} onChange={(event) => { const areaId = event.target.value; try { window.localStorage.setItem(workstationAreaStorageKey, areaId); } catch { /* Storage may be unavailable. */ } setOrdersPage(1); setSelectedAreaMasterId(areaId); setSelectedGroupId(""); setActiveSummary(null); setGroupActivationError(""); setGroupLoading(false); setGroups([]); setGroupsError(false); setGroupsLoading(Boolean(areaId)); }}>
+                <option value="">{!selectedLineId ? "Pilih Line dahulu" : availableAreas.length ? "Select Area" : "Area belum tersedia"}</option>
+                {availableAreas.map((area) => <option key={area.id} value={String(area.id)}>{area.line_name || area.line_no}</option>)}
               </select>
             </div>
             <div>
@@ -614,11 +650,11 @@ export default function ProductionControlPage() {
                 {groups.map((group) => <option key={group.id} value={String(group.id)}>{group.group_code}{group.group_name ? ` - ${group.group_name}` : ""}</option>)}
               </select>
             </div>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-5 text-slate-600 dark:text-slate-300 sm:col-span-2">
-                <p>{groupLoading ? "Loading group operators..." : groupsError ? "Gagal memuat daftar group. Coba muat ulang." : !groupsLoading && !groups.length ? "Tidak ada group aktif pada area ini." : "Operator aktif dan work order mengikuti group yang dipilih."}</p>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-5 text-slate-600 dark:text-slate-300 sm:col-span-3">
+                <p>{!selectedAreaMasterId ? "Pilih Line dan Area untuk melihat group." : groupLoading ? "Loading group operators..." : groupsError ? "Gagal memuat daftar group. Coba muat ulang." : !groupsLoading && !groups.length ? "Tidak ada group aktif pada area ini." : "Operator aktif dan work order mengikuti group yang dipilih."}</p>
                 <button type="button" disabled={!selectedAreaMasterId || groupsLoading} onClick={() => { setGroupsLoading(true); setGroupsRefreshKey((key) => key + 1); }} className="font-semibold text-cyan-700 hover:underline disabled:opacity-50 dark:text-cyan-300">Muat ulang group</button>
               </div>
-              {groupActivationError ? <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-300 sm:col-span-2"><p>{groupActivationError}</p><button type="button" className="mt-1 font-semibold underline" disabled={groupLoading} onClick={() => { setGroupLoading(true); setActivationRefreshKey((key) => key + 1); }}>Coba aktifkan lagi</button></div> : null}
+              {groupActivationError ? <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-300 sm:col-span-3"><p>{groupActivationError}</p><button type="button" className="mt-1 font-semibold underline" disabled={groupLoading} onClick={() => { setGroupLoading(true); setActivationRefreshKey((key) => key + 1); }}>Coba aktifkan lagi</button></div> : null}
           </div>
           <div className="contents">
           <form className="order-1" onSubmit={(event) => void scanOrderNumber(event)}>
@@ -881,7 +917,7 @@ export default function ProductionControlPage() {
                 </div>
                 <div>
                   <p className="text-xs text-slate-400 dark:text-slate-300">Area</p>
-                  <p className="mt-1 font-black text-slate-900 dark:text-white">{selected.line_name || "-"}</p>
+                  <p className="mt-1 font-black text-slate-900 dark:text-white">{selected.parent_line_name || "Line belum diisi"} / {selected.line_name || "-"}</p>
                 </div>
                 <div><p className="text-xs text-slate-400 dark:text-slate-300">Group</p><p className="mt-1 font-black text-slate-900 dark:text-white">{selected.group_code || "-"}</p></div>
                 <div>
@@ -1002,19 +1038,7 @@ export default function ProductionControlPage() {
           </div>
           </div>
 
-          <div className="rounded-md border border-slate-200 p-4 dark:border-slate-700 md:col-span-2 xl:col-span-1">
-            <p className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">Actual</p>
-            <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
-              <div>
-                <p className="text-xs text-slate-400 dark:text-slate-300">Actual</p>
-                <p className="mt-1 font-black text-slate-900 dark:text-white">{actualText(selected)}</p>
-              </div>
-              <div>
-                <p className="text-xs text-slate-400 dark:text-slate-300">Reject</p>
-                <p className="mt-1 font-black text-slate-900 dark:text-white">{rejectText(selected)}</p>
-              </div>
-            </div>
-          </div>
+          <RemainsHistoryPanel key={`${selected.id}:${selected.updated_at}`} workOrderId={selected.id} />
             </div>
             </div>
           </section>

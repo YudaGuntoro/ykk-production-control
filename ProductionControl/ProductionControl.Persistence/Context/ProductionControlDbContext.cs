@@ -16,6 +16,7 @@ public class ProductionControlDbContext : DbContext
     public DbSet<StatusMaster> StatusMasters => Set<StatusMaster>();
     public DbSet<PicCard> PicCards => Set<PicCard>();
     public DbSet<ShiftMaster> ShiftMasters => Set<ShiftMaster>();
+    public DbSet<ProductionLine> ProductionLines => Set<ProductionLine>();
     public DbSet<AreaMaster> AreaMasters => Set<AreaMaster>();
     public DbSet<ProductionGroup> ProductionGroups => Set<ProductionGroup>();
     public DbSet<ProductionGroupMember> ProductionGroupMembers => Set<ProductionGroupMember>();
@@ -124,6 +125,15 @@ public class ProductionControlDbContext : DbContext
             entity.HasIndex(x => x.ShiftCode).IsUnique();
         });
 
+        modelBuilder.Entity<ProductionLine>(entity =>
+        {
+            entity.ToTable("production_lines");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.Name).HasColumnName("name").HasMaxLength(50).IsRequired();
+            entity.HasIndex(x => x.Name).IsUnique();
+        });
+
         modelBuilder.Entity<AreaMaster>(entity =>
         {
             entity.ToTable("line_master");
@@ -135,7 +145,11 @@ public class ProductionControlDbContext : DbContext
             entity.Property(x => x.CreatedAt).HasColumnName("created_at");
             entity.Property(x => x.UpdatedAt).HasColumnName("updated_at");
             entity.HasIndex(x => x.AreaCode).IsUnique();
-            entity.HasIndex(x => x.AreaName).IsUnique();
+            entity.Property(x => x.ParentLineId).HasColumnName("parent_line_id");
+            entity.Ignore(x => x.ParentLineName);
+            entity.HasOne(x => x.ParentLine).WithMany().HasForeignKey(x => x.ParentLineId).OnDelete(DeleteBehavior.Restrict);
+            entity.Navigation(x => x.ParentLine).AutoInclude();
+            entity.HasIndex(x => new { x.ParentLineId, x.AreaName }).IsUnique();
             entity.HasIndex(x => new { x.IsActive, x.AreaName });
         });
 

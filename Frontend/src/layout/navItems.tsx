@@ -43,6 +43,7 @@ export const navItems: NavItem[] = [
     name: "Master Data",
     subItems: [
       { name: "Shift", pageKey: "shift_master", path: "/shift-master" },
+      { name: "Line", pageKey: "line_master", path: "/production-lines" },
       { name: "Area", pageKey: "line_master", path: "/line-master" },
       { name: "Group", pageKey: "group_master", path: "/group-master" },
       { name: "Operator List", pageKey: "operator_list", path: "/pic-cards" },

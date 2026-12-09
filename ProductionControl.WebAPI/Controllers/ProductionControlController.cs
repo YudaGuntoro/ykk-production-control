@@ -1481,6 +1481,56 @@ public class ProductionControlController : ApiControllerBase
         }
     }
 
+    [HttpGet("production-lines")]
+    public async Task<IActionResult> ProductionLines() =>
+        ApiOk(await _db.ProductionLines.AsNoTracking().OrderBy(x => x.Id).ToListAsync());
+
+    public sealed class SaveProductionLineRequest
+    {
+        public string? Name { get; set; }
+    }
+
+    [RequirePageAccess("line_master")]
+    [HttpPost("production-lines")]
+    public async Task<IActionResult> CreateProductionLine([FromBody] SaveProductionLineRequest request)
+    {
+        try
+        {
+            var name = request.Name?.Trim() ?? "";
+            if (name.Length == 0 || name.Length > 50) throw new ArgumentException("Nama Line wajib diisi, maksimal 50 karakter.");
+            if (await _db.ProductionLines.AnyAsync(x => x.Name == name)) throw new ArgumentException("Nama Line sudah digunakan.");
+            var line = new ProductionLine { Name = name };
+            _db.ProductionLines.Add(line);
+            await _db.SaveChangesAsync();
+            return ApiCreated(line, "Line berhasil ditambahkan.");
+        }
+        catch (Exception ex) { return ApiBadRequest(ex); }
+    }
+
+    [RequirePageAccess("line_master")]
+    [HttpPut("production-lines/{id:int}")]
+    public async Task<IActionResult> UpdateProductionLine(int id, [FromBody] SaveProductionLineRequest request)
+    {
+        try
+        {
+            var line = await _db.ProductionLines.FindAsync(id);
+            if (line is null) return ApiNotFound("Line tidak ditemukan.");
+            var name = request.Name?.Trim() ?? "";
+            if (name.Length == 0 || name.Length > 50) throw new ArgumentException("Nama Line wajib diisi, maksimal 50 karakter.");
+            if (await _db.ProductionLines.AnyAsync(x => x.Id != id && x.Name == name)) throw new ArgumentException("Nama Line sudah digunakan.");
+            line.Name = name;
+            await _db.SaveChangesAsync();
+            return ApiOk(line, "Line berhasil diperbarui.");
+        }
+        catch (Exception ex) { return ApiBadRequest(ex); }
+    }
+
+    private async Task ValidateParentLineAsync(int? id)
+    {
+        if (id.HasValue && !await _db.ProductionLines.AnyAsync(x => x.Id == id.Value))
+            throw new ArgumentException("Line tidak ditemukan.");
+    }
+
     [HttpGet("line-master")]
     public async Task<IActionResult> LineMaster([FromQuery] int page = 1, [FromQuery] int pageSize = 100, [FromQuery] bool? isActive = null)
     {
@@ -1543,14 +1593,17 @@ public class ProductionControlController : ApiControllerBase
                 throw new InvalidOperationException("Area No is already used.");
             }
 
-            if (await _db.AreaMasters.AnyAsync(x => x.AreaName == lineName))
+            await ValidateParentLineAsync(request.ParentLineId);
+
+            if (await _db.AreaMasters.AnyAsync(x => x.AreaName == lineName && x.ParentLineId == request.ParentLineId))
             {
-                throw new InvalidOperationException("Area Name is already used.");
+                throw new ArgumentException("Area Name is already used in this Line.");
             }
 
             var now = DateTime.Now;
             var line = new AreaMaster
             {
+                ParentLineId = request.ParentLineId,
                 AreaCode = lineNo,
                 AreaName = lineName,
                 Description = NormalizeText(request.Description),
@@ -1561,6 +1614,7 @@ public class ProductionControlController : ApiControllerBase
 
             _db.AreaMasters.Add(line);
             await _db.SaveChangesAsync();
+            await _db.Entry(line).Reference(x => x.ParentLine).LoadAsync();
             return ApiCreated(line, "Area master created successfully.");
         }
         catch (Exception ex)
@@ -1599,11 +1653,14 @@ public class ProductionControlController : ApiControllerBase
                 throw new InvalidOperationException("Area No is already used.");
             }
 
-            if (await _db.AreaMasters.AnyAsync(x => x.Id != id && x.AreaName == lineName))
+            var parentLineId = request.ParentLineSpecified ? request.ParentLineId : area.ParentLineId;
+            await ValidateParentLineAsync(parentLineId);
+            if (await _db.AreaMasters.AnyAsync(x => x.Id != id && x.AreaName == lineName && x.ParentLineId == parentLineId))
             {
-                throw new InvalidOperationException("Area Name is already used.");
+                throw new ArgumentException("Area Name is already used in this Line.");
             }
 
+            area.ParentLineId = parentLineId;
             area.AreaCode = lineNo;
             area.AreaName = lineName;
             area.Description = NormalizeText(request.Description);
@@ -1611,6 +1668,7 @@ public class ProductionControlController : ApiControllerBase
             area.UpdatedAt = DateTime.Now;
 
             await _db.SaveChangesAsync();
+            await _db.Entry(area).Reference(x => x.ParentLine).LoadAsync();
             return ApiOk(area, "Area master updated successfully.");
         }
         catch (Exception ex)
@@ -1758,11 +1816,13 @@ public class ProductionControlController : ApiControllerBase
     }
 
     [HttpGet("remaining-history")]
-    public async Task<IActionResult> RemainingHistory([FromQuery] DateTime? startDate, [FromQuery] DateTime? endDate, [FromQuery] string? search, [FromQuery] ProductionWorkOrderStatus? status)
+    public async Task<IActionResult> RemainingHistory([FromQuery] DateTime? startDate, [FromQuery] DateTime? endDate, [FromQuery] string? search, [FromQuery] ProductionWorkOrderStatus? status, [FromQuery] int? workOrderId = null)
     {
         if (startDate.HasValue && endDate.HasValue && startDate.Value.Date > endDate.Value.Date)
             return BadRequest("End date must be on or after start date.");
-        var logs = await RemainingHistoryQuery(startDate, endDate, search, status).ToListAsync();
+        var query = RemainingHistoryQuery(startDate, endDate, search, status);
+        if (workOrderId.HasValue) query = query.Where(x => x.ProductionWorkOrderId == workOrderId.Value);
+        var logs = await query.ToListAsync();
         return ApiOk(logs.Select(x => new {
             id = x.Id, order_number = x.ProductionWorkOrder!.OrderNumber,
             lot_no = x.ProductionWorkOrder.ReleaseProductionOrderDetail?.LotNo,
@@ -3065,6 +3125,7 @@ public class ProductionControlController : ApiControllerBase
             GroupCode = order.Group?.GroupCode,
             Id = order.Id,
             LineCode = GetLineDisplay(order),
+            WorkstationLine = order.LineCode,
             PlannedQty = order.TargetQty,
             PlanDate = order.PlanDate,
             Status = ProductionStatusMaster.ToCuttingListStatus(order.StatusMasterId),
@@ -3202,6 +3263,8 @@ public class ProductionControlController : ApiControllerBase
             AreaMasterId = order.AreaMasterId,
             AreaCode = order.AreaMaster?.AreaCode,
             AreaName = order.AreaMaster?.AreaName,
+            ParentLineId = order.AreaMaster?.ParentLineId,
+            ParentLineName = order.AreaMaster?.ParentLineName,
             Operators = activeOperators
                 .Where(x => x.PicCard is not null)
                 .Select(x => new ProductionOperatorResponse
