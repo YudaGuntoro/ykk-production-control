@@ -6,12 +6,20 @@ export type Group = { parent_line_id?: number | null; parent_line_name?: string 
 export type GroupForm = { group_code: string; group_name: string; area_master_id: string; workstation: string; is_active: boolean; member_ids: number[] };
 
 export async function loadGroupMaster() {
-  const [groups, areas, operators, lines] = await Promise.all([
+  const [groups, firstAreas, operators, lines] = await Promise.all([
     apiGet<Group[]>("/api/production/groups"),
     apiGet<AreaMaster[]>("/api/production/line-master?page=1&pageSize=100"),
     apiGet<GroupOperator[]>("/api/production/pic-cards"),
     apiGet<ProductionLine[]>("/api/production/production-lines"),
   ]);
+  const areas = [...firstAreas];
+  let lastPage = firstAreas;
+  let page = 2;
+  while (lastPage.length === 100) {
+    lastPage = await apiGet<AreaMaster[]>(`/api/production/line-master?page=${page}&pageSize=100`);
+    areas.push(...lastPage);
+    page += 1;
+  }
   return { groups, areas, lines, operators: operators.filter((operator) => operator.is_active) };
 }
 

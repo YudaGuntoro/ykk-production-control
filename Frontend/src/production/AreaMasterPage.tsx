@@ -37,6 +37,7 @@ export default function AreaMasterPage() {
   const toast = useToast();
   const [lines, setLines] = useState<ProductionLine[]>([]);
   const [items, setItems] = useState<AreaMaster[]>([]);
+  const [lineFilter, setLineFilter] = useState("");
   const [form, setForm] = useState<AreaForm>(emptyForm);
   const [editing, setEditing] = useState<AreaMaster | null>(null);
   const [editForm, setEditForm] = useState<AreaForm>(emptyForm);
@@ -44,10 +45,18 @@ export default function AreaMasterPage() {
 
   const load = useCallback(async () => {
     try {
-      const [areas, productionLines] = await Promise.all([
+      const [firstPage, productionLines] = await Promise.all([
         apiGet<AreaMaster[]>("/api/production/line-master?page=1&pageSize=100"),
         apiGet<ProductionLine[]>("/api/production/production-lines"),
       ]);
+      const areas = [...firstPage];
+      let page = 2;
+      let lastPage = firstPage;
+      while (lastPage.length === 100) {
+        lastPage = await apiGet<AreaMaster[]>(`/api/production/line-master?page=${page}&pageSize=100`);
+        areas.push(...lastPage);
+        page += 1;
+      }
       setItems(areas);
       setLines(productionLines);
     } catch (err) {
@@ -127,6 +136,8 @@ export default function AreaMasterPage() {
     setEditing(item);
     setEditForm(toForm(item));
   }
+
+  const filteredItems = items.filter((item) => !lineFilter || (lineFilter === "unassigned" ? item.parent_line_id == null : String(item.parent_line_id) === lineFilter));
 
   return (
     <div className="space-y-6">
@@ -253,6 +264,14 @@ export default function AreaMasterPage() {
           <p className="mt-1 text-xs text-slate-400 dark:text-slate-300">Data master area yang dapat dipakai oleh modul produksi.</p>
         </div>
         <div className="overflow-x-auto p-5">
+          <label className="mb-4 block w-full max-w-xs text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">
+            Filter Line
+            <select className={`${inputClass} mt-2`} value={lineFilter} onChange={(event) => setLineFilter(event.target.value)}>
+              <option value="">Semua Line</option>
+              <option value="unassigned">Line belum diisi</option>
+              {lines.map((line) => <option key={line.id} value={line.id}>{line.name}</option>)}
+            </select>
+          </label>
           <PaginatedTable><table className="production-table w-full min-w-[860px] border-separate border-spacing-0 text-left">
             <thead className="text-[11px] uppercase tracking-wider text-white">
               <tr>
@@ -265,7 +284,7 @@ export default function AreaMasterPage() {
               </tr>
             </thead>
             <tbody className="[&_td]:border-b [&_td]:border-slate-200 dark:[&_td]:border-slate-700">
-              {items.map((item) => (
+              {filteredItems.map((item) => (
                 <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/50" key={item.id}>
                   <td className="px-5 py-4 font-mono text-xs font-bold text-slate-700 dark:text-slate-200">{item.line_no}</td>
                   <td className="px-4 py-4 text-sm text-slate-700 dark:text-slate-200">{item.parent_line_name || "Line belum diisi"}</td>
@@ -283,7 +302,7 @@ export default function AreaMasterPage() {
               ))}
             </tbody>
           </table></PaginatedTable>
-          {!items.length ? <p className="px-5 py-12 text-center text-sm text-slate-400 dark:text-slate-200">No area master data.</p> : null}
+          {!filteredItems.length ? <p className="px-5 py-12 text-center text-sm text-slate-400 dark:text-slate-200">{items.length ? "Tidak ada area untuk Line yang dipilih." : "No area master data."}</p> : null}
         </div>
       </section>
     </div>
