@@ -88,7 +88,8 @@ public class ProductionControlController : ApiControllerBase
                 RejectQty = completedOrders.Sum(x => x.RejectQty),
                 WorkOrders = latestOrders.Select(ToDashboardResponse).ToList(),
                 DailyShiftOutputs = shiftOutputs.Daily,
-                LineShiftOutputs = shiftOutputs.ByLine
+                LineShiftOutputs = shiftOutputs.ByLine,
+                AreaShiftOutputs = shiftOutputs.ByArea
             });
         }
         catch (Exception ex)
@@ -2935,7 +2936,7 @@ public class ProductionControlController : ApiControllerBase
         return query;
     }
 
-    private async Task<(List<ProductionDailyShiftOutput> Daily, List<ProductionDailyShiftOutput> ByLine)> GetDailyShiftOutputsForDates(List<DateTime> workDates, int? lineId, int? areaId, int? groupId)
+    private async Task<(List<ProductionDailyShiftOutput> Daily, List<ProductionDailyShiftOutput> ByLine, List<ProductionDailyShiftOutput> ByArea)> GetDailyShiftOutputsForDates(List<DateTime> workDates, int? lineId, int? areaId, int? groupId)
     {
         var startDate = workDates.First();
         var endDate = workDates.Last().AddDays(1);
@@ -2976,7 +2977,18 @@ public class ProductionControlController : ApiControllerBase
         var unassignedOrders = completedOrders.Where(x => x.AreaMaster?.ParentLineId == null).ToList();
         if (unassignedOrders.Count > 0)
             byLine.Add(Summarize(unassignedOrders, startDate, "Line belum diisi"));
-        return (daily, byLine);
+        var areasQuery = _db.AreaMasters.AsNoTracking().Include(x => x.ParentLine).AsQueryable();
+        if (lineId.HasValue)
+            areasQuery = lineId == -1 ? areasQuery.Where(x => x.ParentLineId == null) : areasQuery.Where(x => x.ParentLineId == lineId);
+        if (areaId.HasValue) areasQuery = areasQuery.Where(x => x.Id == areaId.Value);
+        if (groupId.HasValue) areasQuery = areasQuery.Where(x => _db.ProductionGroups.Any(g => g.Id == groupId.Value && g.AreaMasterId == x.Id));
+        var areas = await areasQuery.OrderBy(x => x.ParentLine!.Name).ThenBy(x => x.AreaName).ToListAsync();
+        var byArea = areas.Select(area => Summarize(
+            completedOrders.Where(x => x.AreaMasterId == area.Id).ToList(), startDate,
+            $"{area.ParentLine?.Name ?? "Line belum diisi"} / {area.AreaName}")).ToList();
+        var noAreaOrders = completedOrders.Where(x => x.AreaMasterId == null).ToList();
+        if (noAreaOrders.Count > 0) byArea.Add(Summarize(noAreaOrders, startDate, "Area belum diisi"));
+        return (daily, byLine, byArea);
     }
 
     private static List<DateTime> GetPreviousWorkDates(DateTime selectedDate, int totalDays)

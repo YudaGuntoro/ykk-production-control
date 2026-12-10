@@ -4,7 +4,7 @@ import { Children, cloneElement, isValidElement, useId, useState, type ReactElem
 
 type ElementWithChildren = ReactElement<{ children?: ReactNode }>;
 
-export default function PaginatedTable({ children, loading = false }: { children: ElementWithChildren; loading?: boolean }) {
+export default function PaginatedTable({ children, loading = false, toolbar }: { children: ElementWithChildren; loading?: boolean; toolbar?: ReactNode }) {
   const [pageSize, setPageSize] = useState(10);
   const [selection, setSelection] = useState({ signature: "", page: 1 });
   const id = useId();
@@ -33,11 +33,14 @@ export default function PaginatedTable({ children, loading = false }: { children
 
   return <div aria-busy={loading}>
     {loading ? <span role="status" className="sr-only">Loading data...</span> : null}
-    <div className="mb-4 flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
+    <div className="mb-4 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex h-10 items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
       <label htmlFor={id}>Show</label>
       <select id={id} value={pageSize} disabled={loading} onChange={(event) => { setPageSize(Number(event.target.value)); setSelection({ signature, page: 1 }); }} className="h-9 rounded-md border border-slate-300 bg-white px-2 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
         {[10, 25, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}
       </select><span>rows</span>
+      </div>
+      {toolbar}
     </div>
     {table}
     {!loading ? <div className="mt-4 flex flex-col gap-3 text-sm text-slate-500 dark:text-slate-400 sm:flex-row sm:items-center sm:justify-between">

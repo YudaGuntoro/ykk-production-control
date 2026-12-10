@@ -669,6 +669,9 @@ public class ProductionDashboardSummary
 
     [JsonPropertyName("line_shift_outputs")]
     public List<ProductionDailyShiftOutput> LineShiftOutputs { get; set; } = [];
+
+    [JsonPropertyName("area_shift_outputs")]
+    public List<ProductionDailyShiftOutput> AreaShiftOutputs { get; set; } = [];
 }
 
 public class ProductionDailyShiftOutput

@@ -264,15 +264,14 @@ export default function AreaMasterPage() {
           <p className="mt-1 text-xs text-slate-400 dark:text-slate-300">Data master area yang dapat dipakai oleh modul produksi.</p>
         </div>
         <div className="overflow-x-auto p-5">
-          <label className="mb-4 block w-full max-w-xs text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">
+          <PaginatedTable toolbar={<label className="block w-full max-w-xs text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-300">
             Filter Line
             <select className={`${inputClass} mt-2`} value={lineFilter} onChange={(event) => setLineFilter(event.target.value)}>
               <option value="">Semua Line</option>
               <option value="unassigned">Line belum diisi</option>
               {lines.map((line) => <option key={line.id} value={line.id}>{line.name}</option>)}
             </select>
-          </label>
-          <PaginatedTable><table className="production-table w-full min-w-[860px] border-separate border-spacing-0 text-left">
+          </label>}><table className="production-table w-full min-w-[860px] border-separate border-spacing-0 text-left">
             <thead className="text-[11px] uppercase tracking-wider text-white">
               <tr>
                 <th className="rounded-l-lg bg-[#0799c9] px-5 py-3">Area No</th>

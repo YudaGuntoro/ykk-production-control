@@ -87,6 +87,7 @@ export type ProductionDashboardSummary = {
   work_orders: ProductionDashboardWorkOrder[];
   daily_shift_outputs: ProductionDashboardShiftOutput[];
   line_shift_outputs: ProductionDashboardShiftOutput[];
+  area_shift_outputs: ProductionDashboardShiftOutput[];
 };
 
 export type ProductionDashboardWorkOrder = {
