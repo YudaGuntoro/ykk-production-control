@@ -15,7 +15,7 @@ public sealed class ProductionGroupRepository(ProductionControlDbContext db) : I
     }
 
     public Task<bool> AreaIsActiveAsync(int areaId) => db.AreaMasters.AnyAsync(x => x.Id == areaId && x.IsActive);
-    public Task<bool> CodeExistsAsync(string code, int? exceptId) => db.ProductionGroups.AnyAsync(x => x.GroupCode == code && x.Id != exceptId);
+    public Task<bool> CodeExistsAsync(string code, int areaId, int? exceptId) => db.ProductionGroups.AnyAsync(x => x.GroupCode == code && x.AreaMasterId == areaId && x.Id != exceptId);
     public Task<int> CountActiveMembersAsync(int[] memberIds) => db.PicCards.CountAsync(x => memberIds.Contains(x.Id) && x.IsActive);
     public Task<ProductionGroup?> FindForUpdateAsync(int id) => db.ProductionGroups.Include(x => x.Members).FirstOrDefaultAsync(x => x.Id == id);
     public async Task<bool> HasProductionReferencesAsync(int id) =>

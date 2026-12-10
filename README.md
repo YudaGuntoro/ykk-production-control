@@ -84,7 +84,7 @@ Core endpoints:
 Line produksi disimpan dalam `production_lines`, dengan data awal **LINE 1** dan **LINE 2**.
 Tabel/API lama `line_master` tetap berarti **Area**. Kolom tambahan `parent_line_id`
 menghubungkan Area ke Line; ID Area, relasi Grup, dan work order lama dipertahankan.
-Nama Area boleh sama pada Line berbeda, tetapi Area No dan Group Code tetap unik secara global.
+Area No dan nama Area boleh sama pada Line berbeda; Group Code boleh sama pada Area berbeda.
 
 Langkah admin setelah pembaruan:
 
@@ -135,3 +135,22 @@ backup. Jalankan saat proses scan dihentikan dan deploy backend baru sesudah mig
 Pengujian MySQL terisolasi: atur `LOT_LINE_TEST_MYSQL` ke koneksi MySQL lokal dengan
 izin membuat database sementara, lalu jalankan `dotnet run --project tools/LotLineChecks`.
 Tes menggunakan respons Shiage tiruan dan membersihkan database sementara.
+
+## Area No per Line
+
+Untuk database existing, backup dan lakukan preflight sebelum menjalankan migrasi
+`ProductionControl/ProductionControl.Persistence/Migrations/20261210_002_area_code_per_line.sql`.
+Periksa duplikat `(parent_line_id, line_no)` termasuk Area tanpa Line, dan periksa
+foreign key eksternal yang mengacu pada `line_master.line_no`. Jangan jalankan jika
+ada konflik. Migrasi mengubah indeks, bukan ID atau relasi Area, Group, dan Work Order.
+MySQL DDL melakukan implicit commit; hentikan penulisan selama migrasi dan verifikasi
+setiap langkah jika terjadi kegagalan. MySQL memperbolehkan nilai NULL berulang pada
+indeks unik; API tetap memeriksa duplikasi Area yang belum memiliki Line.
+
+## Group Code per Area
+
+Backup dan periksa duplikat `(area_master_id, group_code)` serta foreign key atau
+integrasi eksternal yang bergantung pada `group_code` sebelum menjalankan migrasi
+`ProductionControl/ProductionControl.Persistence/Migrations/20261210_003_group_code_per_area.sql`.
+Migrasi hanya mengubah indeks, mempertahankan ID Group serta seluruh referensi.
+Jika ada konflik, hentikan dan jangan hapus atau gabungkan data secara otomatis.

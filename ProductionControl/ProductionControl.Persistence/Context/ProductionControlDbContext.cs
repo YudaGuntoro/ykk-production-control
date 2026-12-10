@@ -144,7 +144,7 @@ public class ProductionControlDbContext : DbContext
             entity.Property(x => x.IsActive).HasColumnName("is_active");
             entity.Property(x => x.CreatedAt).HasColumnName("created_at");
             entity.Property(x => x.UpdatedAt).HasColumnName("updated_at");
-            entity.HasIndex(x => x.AreaCode).IsUnique();
+            entity.HasIndex(x => new { x.ParentLineId, x.AreaCode }).IsUnique();
             entity.Property(x => x.ParentLineId).HasColumnName("parent_line_id");
             entity.Ignore(x => x.ParentLineName);
             entity.HasOne(x => x.ParentLine).WithMany().HasForeignKey(x => x.ParentLineId).OnDelete(DeleteBehavior.Restrict);
@@ -260,7 +260,7 @@ public class ProductionControlDbContext : DbContext
             entity.Property(x => x.ActiveShiftKey).HasColumnName("active_shift_key").HasMaxLength(40);
             entity.Property(x => x.IsActive).HasColumnName("is_active");
             entity.HasOne(x => x.AreaMaster).WithMany().HasForeignKey(x => x.AreaMasterId);
-            entity.HasIndex(x => x.GroupCode).IsUnique();
+            entity.HasIndex(x => new { x.AreaMasterId, x.GroupCode }).IsUnique();
         });
         modelBuilder.Entity<ProductionGroupMember>(entity =>
         {

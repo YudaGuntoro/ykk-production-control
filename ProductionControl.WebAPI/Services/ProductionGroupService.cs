@@ -36,7 +36,7 @@ public sealed class ProductionGroupService(IProductionGroupRepository repository
         if (code.Length == 0 || code.Length > 50 || name.Length > 150 || request.Workstation?.Length > 150)
             throw new ArgumentException("Group code is required and all fields must fit their length limits.");
         if (!await repository.AreaIsActiveAsync(request.AreaMasterId)) throw new ArgumentException("Choose an active area.");
-        if (await repository.CodeExistsAsync(code, id)) throw new ArgumentException("Group code already exists.");
+        if (await repository.CodeExistsAsync(code, request.AreaMasterId, id)) throw new ArgumentException("Group code sudah digunakan pada Area ini.");
         var memberIds = request.MemberIds.Distinct().ToArray();
         if (await repository.CountActiveMembersAsync(memberIds) != memberIds.Length) throw new ArgumentException("All members must be active operators.");
         var group = id.HasValue ? await repository.FindForUpdateAsync(id.Value) : new ProductionGroup();

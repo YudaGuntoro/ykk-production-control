@@ -60,6 +60,14 @@ try {
  Check(sameShift is BadRequestObjectResult, "shift creation rejects duplicate code");
  var invalidShift = await controller.CreateShiftMaster(new CreateShiftMasterRequest { ShiftCode="BAD_SHIFT", ShiftName="Bad", StartSchedule="08:00", FinishSchedule="08:00" });
  Check(invalidShift is BadRequestObjectResult && !await db.ShiftMasters.AnyAsync(x=>x.ShiftCode=="BAD_SHIFT"), "shift creation rejects identical times");
+ var areaTwo = new AreaMaster { AreaCode="TAREA2", AreaName="Area 2", ParentLine=line, IsActive=true };
+ db.AreaMasters.Add(areaTwo); await db.SaveChangesAsync();
+ var groupServiceForCheck = new ProductionGroupService(new ProductionGroupRepository(db));
+ var groupTwoId = await groupServiceForCheck.SaveAsync(null, new SaveGroupRequest { GroupCode="TGRP", GroupName="Same code", AreaMasterId=areaTwo.Id });
+ Check(groupTwoId.HasValue && groupTwoId != group.Id, "same group code allowed in a different area");
+ try { await groupServiceForCheck.SaveAsync(null, new SaveGroupRequest { GroupCode="TGRP", GroupName="Duplicate", AreaMasterId=areaTwo.Id }); throw new Exception("Duplicate group code accepted in same area"); }
+ catch (ArgumentException) { Console.WriteLine("PASS: duplicate group code rejected within same area"); }
+ db.ProductionGroups.Remove((await db.ProductionGroups.FindAsync(groupTwoId))!); db.AreaMasters.Remove(areaTwo); await db.SaveChangesAsync();
  var previewController = new DeletePreviewController(db) { ControllerContext=new ControllerContext { HttpContext=new DefaultHttpContext() } };
  var previewResponse = (OkObjectResult)await previewController.Get("group", group.Id);
  var previewData = previewResponse.Value!.GetType().GetProperty("Data")!.GetValue(previewResponse.Value)!;

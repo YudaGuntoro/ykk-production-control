@@ -1719,9 +1719,9 @@ public class ProductionControlController : ApiControllerBase
                 throw new ArgumentException("Area Name is required.");
             }
 
-            if (await _db.AreaMasters.AnyAsync(x => x.AreaCode == lineNo))
+            if (await _db.AreaMasters.AnyAsync(x => x.AreaCode == lineNo && x.ParentLineId == request.ParentLineId))
             {
-                throw new InvalidOperationException("Area No is already used.");
+                throw new ArgumentException("Area No sudah digunakan pada Line ini.");
             }
 
             await ValidateParentLineAsync(request.ParentLineId);
@@ -1779,12 +1779,12 @@ public class ProductionControlController : ApiControllerBase
                 throw new ArgumentException("Area Name is required.");
             }
 
-            if (await _db.AreaMasters.AnyAsync(x => x.Id != id && x.AreaCode == lineNo))
+            var parentLineId = request.ParentLineSpecified ? request.ParentLineId : area.ParentLineId;
+            if (await _db.AreaMasters.AnyAsync(x => x.Id != id && x.AreaCode == lineNo && x.ParentLineId == parentLineId))
             {
-                throw new InvalidOperationException("Area No is already used.");
+                throw new ArgumentException("Area No sudah digunakan pada Line ini.");
             }
 
-            var parentLineId = request.ParentLineSpecified ? request.ParentLineId : area.ParentLineId;
             await ValidateParentLineAsync(parentLineId);
             if (await _db.AreaMasters.AnyAsync(x => x.Id != id && x.AreaName == lineName && x.ParentLineId == parentLineId))
             {

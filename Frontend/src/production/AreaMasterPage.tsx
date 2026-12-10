@@ -196,7 +196,7 @@ export default function AreaMasterPage() {
       <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div>
           <h2 className="font-bold text-slate-900 dark:text-white">Tambah Area</h2>
-          <p className="mt-1 text-xs text-slate-400 dark:text-slate-300">Area No harus unik (contoh L1-ASSY dan L2-ASSY). Nama Area boleh sama pada Line berbeda.</p>
+          <p className="mt-1 text-xs text-slate-400 dark:text-slate-300">Area No dan nama Area boleh sama pada Line berbeda, tetapi harus unik dalam Line yang sama.</p>
         </div>
         <form className="mt-4 grid gap-4 lg:grid-cols-5" onSubmit={(event) => void createArea(event)}>
               <label className="block">
