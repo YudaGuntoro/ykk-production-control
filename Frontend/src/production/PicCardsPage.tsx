@@ -2,10 +2,12 @@
 
 import PaginatedTable from "./PaginatedTable";
 import AdminDeleteButton from "./AdminDeleteButton";
+import UpdateActionButton from "./UpdateActionButton";
+import { Modal } from "@/components/ui/modal";
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { useToast } from "@/context/ToastContext";
-import { apiGet, apiPost } from "@/lib/api";
+import { apiGet, apiPost, apiPut } from "@/lib/api";
 import type { PicCard } from "./types";
 import { formatDateTime } from "./ui";
 import QRCode from "qrcode";
@@ -21,6 +23,7 @@ export default function PicCardsPage() {
   const [cardUid, setCardUid] = useState("");
   const [employeeNo, setEmployeeNo] = useState("");
   const [fullName, setFullName] = useState("");
+  const [editing, setEditing] = useState<PicCard | null>(null);
   const [pendingDeactivate, setPendingDeactivate] = useState<PicCard | null>(null);
   const [qrOperator, setQrOperator] = useState<PicCard | null>(null);
   const [qrImageUrl, setQrImageUrl] = useState("");
@@ -66,6 +69,23 @@ export default function PicCardsPage() {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function updateOperator(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editing || busy) return;
+    setBusy(true);
+    try {
+      await apiPut<PicCard>(`/api/production/pic-cards/${editing.id}`, {
+        card_uid: editing.card_uid.trim(), employee_no: editing.employee_no.trim(),
+        full_name: editing.full_name.trim(), is_active: editing.is_active,
+      });
+      setEditing(null);
+      toast.success({ message: "Operator berhasil diperbarui." });
+      await load();
+    } catch (err) {
+      toast.error({ message: err instanceof Error ? err.message : "Gagal memperbarui operator." });
+    } finally { setBusy(false); }
   }
 
   async function deactivateOperator() {
@@ -257,6 +277,32 @@ export default function PicCardsPage() {
 
   return (
     <div className="space-y-6">
+      {editing && <Modal isOpen onClose={() => { if (!busy) setEditing(null); }} className="mx-4 max-w-[520px] p-6 sm:p-8" showCloseButton={!busy}>
+        <h2 className="pr-10 text-xl font-semibold text-gray-900 dark:text-white">Update Operator</h2>
+        <p className="mt-2 text-sm text-gray-500 dark:text-gray-400">Perbarui data dan status operator.</p>
+        <form onSubmit={updateOperator} className="mt-6 space-y-4">
+          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Scan ID
+            <input className={`${inputClass} mt-1.5`} value={editing.card_uid} maxLength={80} required onChange={(event) => setEditing({ ...editing, card_uid: event.target.value })} />
+          </label>
+          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">NIK
+            <input className={`${inputClass} mt-1.5`} value={editing.employee_no} maxLength={50} required onChange={(event) => setEditing({ ...editing, employee_no: event.target.value })} />
+          </label>
+          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Nama
+            <input className={`${inputClass} mt-1.5`} value={editing.full_name} maxLength={150} required onChange={(event) => setEditing({ ...editing, full_name: event.target.value })} />
+          </label>
+          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Status
+            <select className={`${inputClass} mt-1.5`} value={editing.is_active ? "active" : "inactive"} onChange={(event) => setEditing({ ...editing, is_active: event.target.value === "active" })}>
+              <option value="active">Active</option><option value="inactive">Inactive</option>
+            </select>
+          </label>
+          {!editing.is_active && <p className="text-xs text-gray-500 dark:text-gray-400">Menonaktifkan operator juga mengeluarkannya dari daftar operator aktif di Workstation.</p>}
+          <div className="flex justify-end gap-3 pt-3">
+            <button type="button" disabled={busy} onClick={() => setEditing(null)} className="rounded-lg border border-gray-300 px-5 py-2.5 text-sm font-semibold text-gray-700 disabled:opacity-50 dark:border-gray-700 dark:text-gray-200">Batal</button>
+            <button type="submit" disabled={busy} className="rounded-lg bg-[#0799c9] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0784ad] disabled:opacity-50">{busy ? "Menyimpan..." : "Simpan"}</button>
+          </div>
+        </form>
+      </Modal>}
+
       {qrOperator ? (
         <div className="fixed inset-0 z-[100010] flex items-center justify-center bg-slate-950/55 px-4">
           <div className="relative w-full max-w-sm overflow-hidden rounded-lg bg-white shadow-xl dark:bg-slate-900">
@@ -461,6 +507,7 @@ export default function PicCardsPage() {
                       >
                         Nonaktifkan
                       </button>
+                      <UpdateActionButton label={`Update operator ${item.full_name}`} disabled={busy} onClick={() => setEditing({ ...item })} />
                       <AdminDeleteButton label={`Operator ${item.full_name}`} path={`/api/production/pic-cards/${item.id}`} onDeleted={load} disabled={busy} />
                     </div>
                   </td>

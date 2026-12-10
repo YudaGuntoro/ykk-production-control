@@ -1153,6 +1153,47 @@ public class ProductionControlController : ApiControllerBase
     }
 
     [RequirePageAccess("operator_list")]
+    [HttpPut("pic-cards/{id:int}")]
+    public async Task<IActionResult> UpdatePicCard(int id, [FromBody] UpdatePicCardRequest request)
+    {
+        try
+        {
+            var item = await _db.PicCards.FindAsync(id);
+            if (item is null) return ApiNotFound("Operator card was not found.");
+            var cardUid = request.CardUid?.Trim() ?? "";
+            var employeeNo = request.EmployeeNo?.Trim() ?? "";
+            var fullName = request.FullName?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(cardUid) || string.IsNullOrWhiteSpace(employeeNo) || string.IsNullOrWhiteSpace(fullName))
+                throw new ArgumentException("Scan ID, NIK, dan Nama wajib diisi.");
+            if (cardUid.Length > 80 || employeeNo.Length > 50 || fullName.Length > 150)
+                throw new ArgumentException("Scan ID, NIK, atau Nama terlalu panjang.");
+            if (await _db.PicCards.AnyAsync(x => x.Id != id && x.CardUid == cardUid))
+                throw new ArgumentException("Scan ID is already registered.");
+            if (await _db.PicCards.AnyAsync(x => x.Id != id && x.EmployeeNo == employeeNo))
+                throw new ArgumentException("NIK is already registered.");
+            item.CardUid = cardUid;
+            item.EmployeeNo = employeeNo;
+            item.FullName = fullName;
+            item.IsActive = request.IsActive;
+            if (!request.IsActive)
+            {
+                var now = DateTime.Now;
+                var activeOperators = await _db.ProductionActiveOperators.Where(x => x.PicCardId == id && x.IsActive).ToListAsync();
+                foreach (var activeOperator in activeOperators)
+                {
+                    activeOperator.IsActive = false;
+                    activeOperator.RemovedAt = now;
+                    activeOperator.UpdatedAt = now;
+                }
+            }
+            await _db.SaveChangesAsync();
+            return ApiOk(item, "Operator updated successfully.");
+        }
+        catch (DbUpdateException) { return ApiBadRequest(new ArgumentException("Scan ID atau NIK sudah terdaftar.")); }
+        catch (Exception ex) { return ApiBadRequest(ex); }
+    }
+
+    [RequirePageAccess("operator_list")]
     [HttpPost("pic-cards/{id:int}/deactivate")]
     public async Task<IActionResult> DeactivatePicCard(int id)
     {
@@ -1509,6 +1550,34 @@ public class ProductionControlController : ApiControllerBase
             .OrderBy(x => sortIndex.GetValueOrDefault(x.ShiftCode, int.MaxValue))
             .ThenBy(x => x.ShiftName)
             .ToList());
+    }
+
+    [RequirePageAccess("shift_master")]
+    [HttpPost("shift-masters")]
+    public async Task<IActionResult> CreateShiftMaster([FromBody] CreateShiftMasterRequest request)
+    {
+        try
+        {
+            var code = (request.ShiftCode ?? "").Trim().ToUpperInvariant();
+            var name = (request.ShiftName ?? "").Trim();
+            if (code.Length == 0 || code.Length > 50 || name.Length == 0 || name.Length > 100)
+                throw new ArgumentException("Shift code and name are required (maximum 50 and 100 characters).");
+            var type = NormalizeText(request.ShiftType);
+            if (type?.Length > 30) throw new ArgumentException("Shift type is too long.");
+            if (await _db.ShiftMasters.AnyAsync(x => x.ShiftCode == code))
+                throw new ArgumentException("Shift code is already registered.");
+            var start = ParseSchedule(request.StartSchedule);
+            var finish = ParseSchedule(request.FinishSchedule);
+            if (!start.HasValue || !finish.HasValue) throw new ArgumentException("Start and finish schedules are required.");
+            if (start == finish) throw new ArgumentException("Start and finish schedules must be different.");
+            var shift = new ShiftMaster { ShiftCode = code, ShiftName = name, ShiftType = type,
+                StartSchedule = start, FinishSchedule = finish, IsActive = request.IsActive, CreatedAt = DateTime.Now };
+            _db.ShiftMasters.Add(shift);
+            await _db.SaveChangesAsync();
+            return ApiCreated(shift, "Shift master created successfully.");
+        }
+        catch (DbUpdateException) { return ApiBadRequest(new ArgumentException("Shift code is already registered.")); }
+        catch (Exception ex) { return ApiBadRequest(ex); }
     }
 
     [RequirePageAccess("shift_master")]

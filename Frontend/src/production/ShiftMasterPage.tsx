@@ -4,10 +4,11 @@ import PaginatedTable from "./PaginatedTable";
 
 import UpdateActionButton from "./UpdateActionButton";
 import AdminDeleteButton from "./AdminDeleteButton";
+import { Modal } from "@/components/ui/modal";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useToast } from "@/context/ToastContext";
-import { apiGet, apiPut } from "@/lib/api";
+import { apiGet, apiPost, apiPut } from "@/lib/api";
 import type { ShiftMaster } from "./types";
 
 const inputClass = "h-10 w-full rounded-md border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-800 outline-none focus:border-[#0799c9] dark:border-slate-700 dark:bg-slate-950 dark:text-white";
@@ -20,6 +21,7 @@ function formatSchedule(value?: string | null) {
 export default function ShiftMasterPage() {
   const toast = useToast();
   const [items, setItems] = useState<ShiftMaster[]>([]);
+  const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<ShiftMaster | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -60,12 +62,51 @@ export default function ShiftMasterPage() {
     }
   }
 
+  async function addShift(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    if (form.get("start_schedule") === form.get("finish_schedule")) {
+      toast.error({ message: "Jam mulai dan selesai harus berbeda." });
+      return;
+    }
+    setBusy(true);
+    try {
+      await apiPost<ShiftMaster>("/api/production/shift-masters", {
+        shift_code: String(form.get("shift_code") ?? "").trim(), shift_name: String(form.get("shift_name") ?? "").trim(),
+        shift_type: form.get("shift_type"), start_schedule: form.get("start_schedule"), finish_schedule: form.get("finish_schedule"),
+        is_active: form.get("is_active") === "on",
+      });
+      setAdding(false);
+      toast.success({ message: "Shift berhasil ditambahkan." });
+      await load();
+    } catch (err) { toast.error({ message: err instanceof Error ? err.message : "Gagal menambahkan shift." }); }
+    finally { setBusy(false); }
+  }
+
   return (
     <div className="space-y-6">
-      <div>
-        <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#0799c9]">Master Data</p>
+      {adding && <Modal isOpen onClose={() => { if (!busy) setAdding(false); }} className="mx-4 max-w-[600px] p-6 sm:p-8" showCloseButton={!busy}>
+        <h2 className="pr-10 text-xl font-semibold text-gray-900 dark:text-white">Add Shift</h2>
+        <p className="mt-2 text-sm text-gray-500 dark:text-gray-400">Isi kode, nama, dan jadwal shift.</p>
+        <form onSubmit={addShift} className="mt-6 space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Shift Code<input name="shift_code" maxLength={50} required placeholder="Contoh: SHIFT_1" className={`${inputClass} mt-1.5`} /></label>
+            <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Shift Name<input name="shift_name" maxLength={100} required placeholder="Contoh: Shift 1" className={`${inputClass} mt-1.5`} /></label>
+            <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Type<select name="shift_type" className={`${inputClass} mt-1.5`}><option value="">-</option><option value="Day">Day</option><option value="Middle">Middle</option><option value="Night">Night</option></select></label>
+            <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Start Schedule<input name="start_schedule" type="time" required className={`${inputClass} mt-1.5`} /></label>
+            <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Finish Schedule<input name="finish_schedule" type="time" required className={`${inputClass} mt-1.5`} /></label>
+          </div>
+          <label className="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-300"><input type="checkbox" name="is_active" defaultChecked /> Active</label>
+          <p className="text-xs text-gray-500 dark:text-gray-400">Pastikan jadwal tidak bertabrakan dengan shift aktif. Shift malam boleh melewati tengah malam.</p>
+          <div className="flex justify-end gap-3 pt-3"><button type="button" disabled={busy} onClick={() => setAdding(false)} className="rounded-lg border border-gray-300 px-5 py-2.5 text-sm font-semibold text-gray-700 disabled:opacity-50 dark:border-gray-700 dark:text-gray-200">Cancel</button><button type="submit" disabled={busy} className="rounded-lg bg-[#0799c9] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#087ea4] disabled:opacity-50">{busy ? "Saving..." : "Add Shift"}</button></div>
+        </form>
+      </Modal>}
+
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div><p className="text-xs font-bold uppercase tracking-[0.2em] text-[#0799c9]">Master Data</p>
         <h1 className="mt-2 text-2xl font-black text-slate-900 dark:text-white">Shift Master</h1>
-        <p className="mt-1 text-sm text-slate-500 dark:text-slate-300">Production shifts available for operator scanning.</p>
+        <p className="mt-1 text-sm text-slate-500 dark:text-slate-300">Production shifts available for operator scanning.</p></div>
+        <button type="button" onClick={() => setAdding(true)} disabled={busy} className="rounded-lg bg-[#0799c9] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#087ea4] disabled:opacity-50">+ Add Shift</button>
       </div>
 
       {editing ? (

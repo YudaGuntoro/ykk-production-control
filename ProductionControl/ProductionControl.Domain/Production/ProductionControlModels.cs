@@ -1017,6 +1017,12 @@ public class RegisterPicCardRequest
     public string FullName { get; set; } = string.Empty;
 }
 
+public class UpdatePicCardRequest : RegisterPicCardRequest
+{
+    [JsonPropertyName("is_active")]
+    public bool IsActive { get; set; }
+}
+
 public class ProductionOperatorResponse
 {
     [JsonPropertyName("id")]
@@ -1135,6 +1141,12 @@ public class UpdateShiftMasterRequest
 
     [JsonPropertyName("is_active")]
     public bool IsActive { get; set; } = true;
+}
+
+public class CreateShiftMasterRequest : UpdateShiftMasterRequest
+{
+    [JsonPropertyName("shift_code")]
+    public string ShiftCode { get; set; } = string.Empty;
 }
 
 public class SaveAreaMasterRequest
