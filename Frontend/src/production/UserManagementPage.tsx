@@ -3,6 +3,7 @@
 import PaginatedTable from "./PaginatedTable";
 
 import UpdateActionButton from "./UpdateActionButton";
+import AdminDeleteButton from "./AdminDeleteButton";
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { useToast } from "@/context/ToastContext";
@@ -409,7 +410,7 @@ export default function UserManagementPage() {
                   </td>
                   <td className="px-4 py-4 text-xs font-semibold text-slate-500 dark:text-slate-300">{formatDateTime(item.last_login_at)}</td>
                   <td className="px-5 py-4 text-right">
-                    <UpdateActionButton label="Update user" onClick={() => openEdit(item)} />
+                    <UpdateActionButton label="Update user" onClick={() => openEdit(item)} /><AdminDeleteButton label={`User ${item.username}`} path={`/api/users/${item.id}`} onDeleted={loadUsers} disabled={busy} />
                   </td>
                 </tr>
               ))}

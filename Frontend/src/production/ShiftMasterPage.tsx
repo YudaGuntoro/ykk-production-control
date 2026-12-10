@@ -3,6 +3,7 @@
 import PaginatedTable from "./PaginatedTable";
 
 import UpdateActionButton from "./UpdateActionButton";
+import AdminDeleteButton from "./AdminDeleteButton";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useToast } from "@/context/ToastContext";
@@ -152,7 +153,7 @@ export default function ShiftMasterPage() {
                     </span>
                   </td>
                   <td className="px-5 py-4 text-right">
-                    <UpdateActionButton label="Update shift" onClick={() => setEditing(item)} />
+                    <UpdateActionButton label="Update shift" onClick={() => setEditing(item)} /><AdminDeleteButton label={`Shift ${item.shift_name}`} path={`/api/production/shift-masters/${item.id}`} onDeleted={load} disabled={busy} />
                   </td>
                 </tr>
               ))}

@@ -1,6 +1,7 @@
 "use client";
 
 import DetailActionButton from "./DetailActionButton";
+import AdminDeleteButton from "./AdminDeleteButton";
 import RemainsHistoryPanel from "./RemainsHistoryPanel";
 
 import { FormEvent, KeyboardEvent, useCallback, useEffect, useMemo, useState } from "react";
@@ -17,7 +18,7 @@ const scanButtonClass =
 const activeStatuses = new Set(["WAITING", "IN_PROGRESS", "REMAINING"]);
 const workstationAreaStorageKey = "production-workstation-area-id";
 const statusOptions: Array<ProductionWorkOrderStatus | "ALL"> = ["ALL", "WAITING", "IN_PROGRESS", "REMAINING", "FINISH"];
-type AreaGroup = { id: number; group_code: string; group_name: string | null; area_master_id: number };
+type AreaGroup = { id: number; group_code: string; group_name: string | null; area_master_id: number; is_active: boolean };
 type OperatorPreview = { group_id: number; group_code: string; area_name: string; operator_id: number; employee_no: string; full_name: string; department: string; work_orders: { id: number; order_number: string; lot_no: string | null }[] };
 
 function isActiveOrder(order: ProductionWorkOrder) {
@@ -114,7 +115,7 @@ export default function ProductionControlPage() {
         apiGet<AreaMaster[]>("/api/production/line-master?page=1&pageSize=100&isActive=true"),
         apiGet<ProductionLine[]>("/api/production/production-lines"),
       ]);
-      const sortedAreas = [...areas].sort((left, right) => left.id - right.id);
+      const sortedAreas = areas.filter((area) => area.is_active).sort((left, right) => left.id - right.id);
       setAreaMasters(sortedAreas);
       setLines(productionLines);
       let savedAreaId: string | null = null;
@@ -123,7 +124,16 @@ export default function ProductionControlPage() {
       if (savedArea) {
         setSelectedLineId(savedArea.parent_line_id ? String(savedArea.parent_line_id) : "unassigned");
         setSelectedAreaMasterId(String(savedArea.id));
-        setGroupsLoading(true);
+      } else if (savedAreaId) {
+        try { window.localStorage.removeItem(workstationAreaStorageKey); } catch { /* Storage may be unavailable. */ }
+        setSelectedAreaMasterId("");
+        setSelectedGroupId("");
+        setActiveSummary(null);
+        setGroupActivationError("");
+        setGroupLoading(false);
+        setGroups([]);
+        setGroupsError(false);
+        setGroupsLoading(false);
       }
     } catch (err) {
       toast.error({ message: err instanceof Error ? err.message : "Failed to load area master." });
@@ -132,6 +142,9 @@ export default function ProductionControlPage() {
 
   useEffect(() => {
     void loadAreaMasters();
+    const refresh = () => void loadAreaMasters();
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
   }, [loadAreaMasters]);
 
   useEffect(() => {
@@ -157,7 +170,13 @@ export default function ProductionControlPage() {
       const currentRequest = ++requestId;
       apiGet<AreaGroup[]>(`/api/production/groups?areaId=${encodeURIComponent(selectedAreaMasterId)}&isActive=true`)
         .then((items) => {
-          if (active && currentRequest === requestId) { setGroups(items); setGroupsError(false); }
+          if (active && currentRequest === requestId) {
+            const activeGroups = items.filter((item) => item.is_active);
+            setGroups(activeGroups); setGroupsError(false);
+            if (selectedGroupId && !activeGroups.some((item) => String(item.id) === selectedGroupId)) {
+              setSelectedGroupId(""); setActiveSummary(null); setGroupActivationError(""); setGroupLoading(false);
+            }
+          }
         })
         .catch(() => {
           if (active && currentRequest === requestId) setGroupsError(true);
@@ -170,7 +189,7 @@ export default function ProductionControlPage() {
     const interval = window.setInterval(refreshGroups, 30_000);
     window.addEventListener("focus", refreshGroups);
     return () => { active = false; window.clearInterval(interval); window.removeEventListener("focus", refreshGroups); };
-  }, [selectedAreaMasterId, groupsRefreshKey]);
+  }, [selectedAreaMasterId, selectedGroupId, groupsRefreshKey]);
 
   const availableAreas = areaMasters.filter((area) =>
     selectedLineId === "unassigned" ? !area.parent_line_id : selectedLineId !== "" && String(area.parent_line_id) === selectedLineId
@@ -828,7 +847,10 @@ export default function ProductionControlPage() {
                     </td>
                     <td className="px-4 py-4"><StatusBadge status={order.status} /></td>
                     <td className="px-5 py-4 text-right">
+                      <div className="flex items-center justify-center gap-2">
                       <DetailActionButton onClick={(event) => { event.stopPropagation(); openDetail(order.id); }} />
+                      <AdminDeleteButton label={`Work Order ${order.order_number}`} path={`/api/production/work-orders/${order.id}`} disabled={busy} confirmMessage={`Hapus Work Order ${order.order_number} (Lot ${order.lot_no || "-"})? Semua riwayat produksi, operator, remaining, data scan dan detail Lot untuk work order ini akan dihapus permanen. Pastikan ini adalah Lot testing.`} onDeleted={async () => { if (selectedId === order.id) { setDetailOpen(false); setSelectedId(null); } await load(); }} />
+                      </div>
                     </td>
                   </tr>
                 );
@@ -869,7 +891,7 @@ export default function ProductionControlPage() {
                     </div>
                   </dl>
                 </button>
-                <DetailActionButton className="mt-4 w-full" onClick={() => openDetail(order.id)} />
+                <div className="mt-4 flex items-center gap-2"><DetailActionButton className="w-full" onClick={() => openDetail(order.id)} /><AdminDeleteButton label={`Work Order ${order.order_number}`} path={`/api/production/work-orders/${order.id}`} disabled={busy} confirmMessage={`Hapus Work Order ${order.order_number} (Lot ${order.lot_no || "-"})? Semua riwayat produksi, operator, remaining, data scan dan detail Lot untuk work order ini akan dihapus permanen. Pastikan ini adalah Lot testing.`} onDeleted={async () => { if (selectedId === order.id) { setDetailOpen(false); setSelectedId(null); } await load(); }} /></div>
               </article>
             );
           })}

@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { apiGet, apiPost, apiPut } from "@/lib/api";
 import { useToast } from "@/context/ToastContext";
 import UpdateActionButton from "./UpdateActionButton";
+import AdminDeleteButton from "./AdminDeleteButton";
 import type { ProductionLine } from "./types";
 
 export default function LineMasterPage() {
@@ -58,7 +59,7 @@ export default function LineMasterPage() {
     </dialog>}
     <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
       <h2 className="border-b border-slate-100 px-5 py-4 font-bold text-slate-900 dark:border-slate-800 dark:text-white">Line List</h2>
-      <table className="production-table w-full text-left text-sm"><thead className="bg-[#0799c9] text-xs uppercase text-white"><tr><th className="px-5 py-3">Line</th><th className="px-5 py-3 text-right">Action</th></tr></thead><tbody>{items.map((line) => <tr key={line.id} className="border-b border-slate-200 dark:border-slate-700"><td className="px-5 py-4 font-semibold text-slate-900 dark:text-white">{line.name}</td><td className="px-5 py-4 text-right"><UpdateActionButton label={`Update ${line.name}`} onClick={() => { setEditing(line.id); setName(line.name); setModalOpen(true); }} /></td></tr>)}</tbody></table>
+      <table className="production-table w-full text-left text-sm"><thead className="bg-[#0799c9] text-xs uppercase text-white"><tr><th className="px-5 py-3">Line</th><th className="px-5 py-3 text-right">Action</th></tr></thead><tbody>{items.map((line) => <tr key={line.id} className="border-b border-slate-200 dark:border-slate-700"><td className="px-5 py-4 font-semibold text-slate-900 dark:text-white">{line.name}</td><td className="px-5 py-4 text-right"><UpdateActionButton label={`Update ${line.name}`} onClick={() => { setEditing(line.id); setName(line.name); setModalOpen(true); }} /><AdminDeleteButton label={`Line ${line.name}`} path={`/api/production/production-lines/${line.id}`} onDeleted={load} disabled={busy} /></td></tr>)}</tbody></table>
       {items.length === 0 && <p className="px-5 py-6 text-sm text-slate-400">Belum ada Line.</p>}
     </section>
   </div>;

@@ -6,7 +6,7 @@ import type { ApexOptions } from "apexcharts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiGet } from "@/lib/api";
 import { CalenderIcon } from "@/icons";
-import type { AreaMaster, ProductionDashboardShiftOutput, ProductionDashboardSummary } from "./types";
+import type { AreaMaster, ProductionDashboardShiftOutput, ProductionDashboardSummary, ProductionLine } from "./types";
 import { ProductionDatePicker, StatusBadge, todayParam } from "./ui";
 import { groupShiftOutputs } from "./dashboardChartData";
 
@@ -21,15 +21,15 @@ const metricStyles = {
   remaining: { border: "border-orange-200 dark:border-orange-800", color: "text-orange-600 dark:text-orange-400", background: "bg-orange-50 dark:bg-orange-500/10", icon: "M4 7h16M4 12h10M4 17h7m5-3 4 3-4 3v-6Z" },
 } as const;
 
-function MetricCard({ kind, label, value, description }: { kind: keyof typeof metricStyles; label: string; value: string | number; description: string }) {
+function MetricCard({ kind, label, value, weight }: { kind: keyof typeof metricStyles; label: string; value: string | number; weight?: string }) {
   const style = metricStyles[kind];
   return (
-    <div className={`rounded-xl border bg-white p-5 shadow-sm transition-shadow hover:shadow-md dark:bg-slate-900 sm:p-6 ${style.border}`}>
+    <div className={`rounded-xl border bg-white p-5 shadow-sm transition-shadow hover:shadow-md dark:bg-slate-900 sm:p-6 ${kind === "orders" ? "sm:col-span-2" : ""} ${style.border}`}>
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
           <p className="text-sm font-semibold text-slate-500 dark:text-slate-400">{label}</p>
           <p className="mt-3 text-3xl font-bold tracking-tight text-slate-900 dark:text-white">{value}</p>
-          <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">{description}</p>
+          {weight !== undefined && <p className="mt-2 text-sm font-semibold text-slate-700 dark:text-slate-200">Total Weight: {weight}{weight === "..." ? "" : " Kg"}</p>}
         </div>
         <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${style.background} ${style.color}`} aria-hidden="true">
           <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={style.icon} /></svg>
@@ -39,10 +39,10 @@ function MetricCard({ kind, label, value, description }: { kind: keyof typeof me
   );
 }
 
-function FinishedShiftChart({ items, loading, startDate, endDate, metric = "count" }: { items: ProductionDashboardShiftOutput[]; loading: boolean; startDate: string; endDate: string; metric?: "count" | "weight" }) {
+function FinishedShiftChart({ items, loading, startDate, endDate, metric = "count", byLine = false }: { items: ProductionDashboardShiftOutput[]; loading: boolean; startDate: string; endDate: string; metric?: "count" | "weight"; byLine?: boolean }) {
   const [isDarkMode, setIsDarkMode] = useState(false);
   const isWeight = metric === "weight";
-  const grouped = groupShiftOutputs(items);
+  const grouped = byLine ? { items, daysPerBar: 1 } : groupShiftOutputs(items);
   const chartItems = grouped.items;
   const formatValue = (value: number) => value.toLocaleString("en-US", { maximumFractionDigits: isWeight ? 3 : 0 });
   const categories = chartItems.map((item) => item.date_label);
@@ -142,13 +142,13 @@ function FinishedShiftChart({ items, loading, startDate, endDate, metric = "coun
           const marker = document.createElement("span");
           marker.className = "apexcharts-tooltip-marker";
           marker.style.backgroundColor = ["#14b8a6", "#60a5fa", "#a855f7"][index];
-          row.append(marker, document.createTextNode(`Shift ${index + 1}: ${formatValue(value)}${isWeight ? "" : " order"}`));
+          row.append(marker, document.createTextNode(`Shift ${index + 1}: ${formatValue(value)}${isWeight ? " Kg" : " order"}`));
           tooltip.appendChild(row);
         });
 
         const total = document.createElement("div");
         total.style.cssText = "border-top: 1px solid #cbd5e1; margin-top: 6px; padding-top: 6px; font-weight: 700";
-        total.textContent = `Total: ${formatValue(values.reduce((sum, value) => sum + value, 0))}${isWeight ? "" : " order"}`;
+        total.textContent = `Total: ${formatValue(values.reduce((sum, value) => sum + value, 0))}${isWeight ? " Kg" : " order"}`;
         tooltip.appendChild(total);
         return tooltip;
       },
@@ -157,7 +157,7 @@ function FinishedShiftChart({ items, loading, startDate, endDate, metric = "coun
       axisBorder: { show: false },
       axisTicks: { show: false },
       categories,
-      tickAmount: Math.min(chartItems.length, 8),
+      tickAmount: Math.max(1, Math.min(chartItems.length, 8)),
       labels: { rotate: 0, trim: true, hideOverlappingLabels: true, style: { colors: chartMutedColor, fontSize: "11px", fontWeight: 700 } },
     },
     yaxis: {
@@ -176,7 +176,7 @@ function FinishedShiftChart({ items, loading, startDate, endDate, metric = "coun
     <section className="relative rounded-lg border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
       <div className="flex flex-col gap-3 border-b border-slate-100 px-4 py-4 dark:border-slate-800 sm:flex-row sm:items-start sm:justify-between sm:px-5">
         <div className="min-w-0">
-          <h2 className="font-bold text-slate-900 dark:text-white">{`${isWeight ? "Produced Weight" : "Finished Orders"} by (${startDate} - ${endDate})`}</h2>
+          <h2 className="font-bold text-slate-900 dark:text-white">{`${isWeight ? "Produced Weight" : "Finished Orders"} ${byLine ? "per Line" : "by date"} (${startDate} - ${endDate})`}</h2>
           {grouped.daysPerBar > 1 ? <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Setiap batang merangkum hingga {grouped.daysPerBar} hari agar grafik tetap mudah dibaca.</p> : null}
         </div>
         <span className="w-fit rounded-md bg-slate-100 px-3 py-1 text-[11px] font-bold text-slate-500 dark:bg-slate-800 dark:text-slate-300 sm:text-xs">
@@ -206,7 +206,11 @@ export default function ProductionDashboard() {
   const [startDate, setStartDate] = useState(todayParam());
   const [endDate, setEndDate] = useState(todayParam());
   const [useCurrentDate, setUseCurrentDate] = useState(true);
+  const [lineId, setLineId] = useState("");
   const [areaId, setAreaId] = useState("");
+  const [groupId, setGroupId] = useState("");
+  const [lines, setLines] = useState<ProductionLine[]>([]);
+  const [groups, setGroups] = useState<{ id: number; group_code: string; group_name: string; area_master_id: number; is_active: boolean }[]>([]);
   const [areas, setAreas] = useState<AreaMaster[]>([]);
   const [areaError, setAreaError] = useState("");
   const requestId = useRef(0);
@@ -229,7 +233,9 @@ export default function ProductionDashboard() {
       const currentEndDate = useCurrentDate ? todayParam() : endDate;
       if (startDate > currentEndDate) throw new Error("Start Date must be on or before End Date.");
       const params = new URLSearchParams({ startDate, endDate: currentEndDate });
+      if (lineId) params.set("lineId", lineId);
       if (areaId) params.set("areaId", areaId);
+      if (groupId) params.set("groupId", groupId);
       const result = await apiGet<ProductionDashboardSummary>(`/api/production/dashboard?${params}`);
       if (currentRequest === requestId.current) setData(result);
     } catch (err) {
@@ -237,21 +243,25 @@ export default function ProductionDashboard() {
     } finally {
       if (currentRequest === requestId.current) setLoading(false);
     }
-  }, [startDate, endDate, useCurrentDate, areaId]);
+  }, [startDate, endDate, useCurrentDate, lineId, areaId, groupId]);
 
   useEffect(() => {
     let active = true;
     async function loadAreas() {
       try {
+        const [productionLines, productionGroups] = await Promise.all([
+          apiGet<ProductionLine[]>("/api/production/production-lines"),
+          apiGet<typeof groups>("/api/production/groups"),
+        ]);
         const allAreas: AreaMaster[] = [];
         for (let page = 1; ; page++) {
           const items = await apiGet<AreaMaster[]>(`/api/production/line-master?page=${page}&pageSize=100`);
           allAreas.push(...items);
           if (items.length < 100) break;
         }
-        if (active) setAreas(allAreas);
+        if (active) { setLines(productionLines); setGroups(productionGroups); setAreas(allAreas); }
       } catch (err) {
-        if (active) setAreaError(err instanceof Error ? err.message : "Failed to load areas.");
+        if (active) setAreaError(err instanceof Error ? err.message : "Failed to load dashboard filters.");
       }
     }
     void loadAreas();
@@ -285,14 +295,31 @@ export default function ProductionDashboard() {
               </div>
             ) : null}
             <div className="grid gap-3 sm:grid-cols-3 sm:items-end">
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-400" htmlFor="dashboard-area">
-              Area
-              <select id="dashboard-area" className="mt-1.5 h-11 w-full rounded-lg border border-gray-300 bg-white px-4 text-sm font-semibold text-gray-900 shadow-sm dark:border-gray-700 dark:bg-gray-900 dark:text-white" value={areaId} onChange={(event) => setAreaId(event.target.value)}>
-                <option value="">All Areas</option>
-                <option value="-1">Unassigned Area</option>
-                {areas.map((area) => <option key={area.id} value={area.id}>{area.parent_line_name || "Line belum diisi"} / {area.line_name || area.line_no}{area.is_active ? "" : " (Inactive)"}</option>)}
+            <label className="block text-sm font-medium text-gray-700 dark:text-gray-400" htmlFor="dashboard-line">
+              Line
+              <select id="dashboard-line" className="mt-1.5 h-11 w-full rounded-lg border border-gray-300 bg-white px-4 text-sm font-semibold text-gray-900 shadow-sm dark:border-gray-700 dark:bg-gray-900 dark:text-white" value={lineId} onChange={(event) => { setLineId(event.target.value); setAreaId(""); setGroupId(""); setDashboardPage(1); }}>
+                <option value="">All Lines</option>
+                {lines.map((line) => <option key={line.id} value={line.id}>{line.name}</option>)}
+                <option value="-1">Line belum diisi</option>
               </select>
             </label>
+            <label className="block text-sm font-medium text-gray-700 dark:text-gray-400" htmlFor="dashboard-area">
+              Area
+              <select id="dashboard-area" className="mt-1.5 h-11 w-full rounded-lg border border-gray-300 bg-white px-4 text-sm font-semibold text-gray-900 shadow-sm disabled:opacity-60 dark:border-gray-700 dark:bg-gray-900 dark:text-white" value={areaId} disabled={!lineId} onChange={(event) => { setAreaId(event.target.value); setGroupId(""); setDashboardPage(1); }}>
+                <option value="">{lineId ? "All Areas" : "Pilih Line dahulu"}</option>
+                {lineId === "-1" && <option value="-1">Unassigned Area</option>}
+                {areas.filter((area) => lineId === "-1" ? !area.parent_line_id : String(area.parent_line_id) === lineId).map((area) => <option key={area.id} value={area.id}>{area.line_name || area.line_no}{area.is_active ? "" : " (Inactive)"}</option>)}
+              </select>
+            </label>
+            <label className="block text-sm font-medium text-gray-700 dark:text-gray-400" htmlFor="dashboard-group">
+              Group
+              <select id="dashboard-group" className="mt-1.5 h-11 w-full rounded-lg border border-gray-300 bg-white px-4 text-sm font-semibold text-gray-900 shadow-sm disabled:opacity-60 dark:border-gray-700 dark:bg-gray-900 dark:text-white" value={groupId} disabled={!areaId || areaId === "-1"} onChange={(event) => { setGroupId(event.target.value); setDashboardPage(1); }}>
+                <option value="">{areaId && areaId !== "-1" ? "All Groups" : "Pilih Area dahulu"}</option>
+                {groups.filter((group) => String(group.area_master_id) === areaId).map((group) => <option key={group.id} value={group.id}>{group.group_code}{group.group_name ? ` - ${group.group_name}` : ""}{group.is_active ? "" : " (Inactive)"}</option>)}
+              </select>
+            </label>
+            </div>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2 sm:items-end">
             <ProductionDatePicker label="Start Date" onChange={setStartDate} value={startDate} />
             <div>
               {useCurrentDate ? (
@@ -316,19 +343,20 @@ export default function ProductionDashboard() {
       </section>
 
       {error ? <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error} <button className="font-bold underline" onClick={() => void load()}>Try again</button></div> : null}
-      {areaError ? <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">Area filter: {areaError}</div> : null}
+      {areaError ? <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">Filter: {areaError}</div> : null}
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <MetricCard kind="orders" label="Total Work Order" description="Selected date range" value={loading ? "..." : data?.total_work_orders ?? 0} />
-        <MetricCard kind="finished" label="Finished" description="Finished in selected range" value={loading ? "..." : data?.completed_work_orders ?? 0} />
-        <MetricCard kind="weight" label="Total Weight" description="Finished in selected range" value={loading ? "..." : formatWeight(data?.total_weight ?? 0)} />
-        <MetricCard kind="running" label="Running" description="Active work orders" value={loading ? "..." : data?.running_work_orders ?? 0} />
-        <MetricCard kind="waiting" label="Waiting" description="Operator / start production" value={loading ? "..." : data?.waiting_work_orders ?? 0} />
-        <MetricCard kind="remaining" label="Remaining" description="Work orders remaining" value={loading ? "..." : data?.remaining_work_orders ?? 0} />
+        <MetricCard kind="orders" label="Total Work Order" value={loading ? "..." : data?.total_work_orders ?? 0} />
+        <MetricCard kind="finished" label="Finished" value={loading ? "..." : data?.completed_work_orders ?? 0} weight={loading ? "..." : formatWeight(data?.total_weight ?? 0)} />
+        <MetricCard weight={loading ? "..." : formatWeight(data?.running_weight ?? 0)} kind="running" label="Running" value={loading ? "..." : data?.running_work_orders ?? 0} />
+        <MetricCard weight={loading ? "..." : formatWeight(data?.waiting_weight ?? 0)} kind="waiting" label="Waiting" value={loading ? "..." : data?.waiting_work_orders ?? 0} />
+        <MetricCard weight={loading ? "..." : formatWeight(data?.remaining_weight ?? 0)} kind="remaining" label="Remaining" value={loading ? "..." : data?.remaining_work_orders ?? 0} />
       </div>
 
       <FinishedShiftChart items={data?.daily_shift_outputs ?? []} loading={loading} startDate={startDate} endDate={useCurrentDate ? todayParam() : endDate} />
       <FinishedShiftChart items={data?.daily_shift_outputs ?? []} loading={loading} startDate={startDate} endDate={useCurrentDate ? todayParam() : endDate} metric="weight" />
+      <FinishedShiftChart items={data?.line_shift_outputs ?? []} loading={loading} startDate={startDate} endDate={useCurrentDate ? todayParam() : endDate} byLine />
+      <FinishedShiftChart items={data?.line_shift_outputs ?? []} loading={loading} startDate={startDate} endDate={useCurrentDate ? todayParam() : endDate} metric="weight" byLine />
 
       <div>
         <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">

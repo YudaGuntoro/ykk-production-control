@@ -407,6 +407,9 @@ public class ProductionWorkOrder
     [JsonPropertyName("order_number")]
     public string OrderNumber { get; set; } = string.Empty;
 
+    [JsonIgnore]
+    public string? LotIdentity { get; set; }
+
     [JsonPropertyName("shift_master_id")]
     public int? ShiftMasterId { get; set; }
 
@@ -640,6 +643,15 @@ public class ProductionDashboardSummary
     [JsonPropertyName("completed_work_orders")]
     public int CompletedWorkOrders { get; set; }
 
+    [JsonPropertyName("running_weight")]
+    public decimal RunningWeight { get; set; }
+
+    [JsonPropertyName("waiting_weight")]
+    public decimal WaitingWeight { get; set; }
+
+    [JsonPropertyName("remaining_weight")]
+    public decimal RemainingWeight { get; set; }
+
     [JsonPropertyName("total_weight")]
     public decimal TotalWeight { get; set; }
 
@@ -654,6 +666,9 @@ public class ProductionDashboardSummary
 
     [JsonPropertyName("daily_shift_outputs")]
     public List<ProductionDailyShiftOutput> DailyShiftOutputs { get; set; } = [];
+
+    [JsonPropertyName("line_shift_outputs")]
+    public List<ProductionDailyShiftOutput> LineShiftOutputs { get; set; } = [];
 }
 
 public class ProductionDailyShiftOutput

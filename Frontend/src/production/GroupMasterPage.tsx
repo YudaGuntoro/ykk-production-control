@@ -3,10 +3,11 @@
 import PaginatedTable from "./PaginatedTable";
 
 import UpdateActionButton from "./UpdateActionButton";
+import AdminDeleteButton from "./AdminDeleteButton";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import type { AreaMaster, ProductionLine } from "./types";
-import { deleteGroup, loadGroupMaster, saveGroup, type Group, type GroupForm, type GroupOperator } from "./groups/groupService";
+import { loadGroupMaster, saveGroup, type Group, type GroupForm, type GroupOperator } from "./groups/groupService";
 
 const empty: GroupForm = { group_code: "", group_name: "", area_master_id: "", workstation: "", is_active: true, member_ids: [] };
 const input = "mt-2 h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white";
@@ -37,16 +38,6 @@ export default function GroupMasterPage() {
       await saveGroup(form, editing);
       setForm(empty); setEditing(null); await load();
     } catch (err) { setError(err instanceof Error ? err.message : "Failed to save group."); } finally { setBusy(false); }
-  }
-  async function remove(group: Group) {
-    if (!window.confirm(`Hapus group ${group.group_code}?`)) return;
-    setBusy(true); setError("");
-    try {
-      await deleteGroup(group.id);
-      if (editing === group.id) { setEditing(null); setForm(empty); }
-      await load();
-    } catch (err) { setError(err instanceof Error ? err.message : "Failed to delete group."); window.scrollTo({ top: 0, behavior: "smooth" }); }
-    finally { setBusy(false); }
   }
   const selectedGroup = groups.find((group) => String(group.id) === operatorGroupFilter);
   const filteredOperators = operators.filter((operator) =>
@@ -95,6 +86,6 @@ export default function GroupMasterPage() {
       </div>
       <div className="flex gap-3"><button disabled={busy} className="rounded-lg bg-[#0799c9] px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50" type="submit">{editing ? "Save Changes" : "Add Group"}</button>{editing && <button type="button" onClick={() => { setEditing(null); setForm(empty); }} className="rounded-lg border px-5 py-2.5 text-sm dark:text-white">Cancel</button>}</div>
     </form>
-    <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"><PaginatedTable><table className="production-table w-full min-w-[700px] border-separate border-spacing-0 text-left text-sm"><thead className="bg-[#0799c9] text-xs uppercase text-white"><tr>{["Code", "Group", "Line", "Area", "Workstation", "Operators", "Status", "Action"].map((label, i) => <th key={i} className="px-4 py-4 text-center first:rounded-tl-[4px] last:rounded-tr-[4px]">{label}</th>)}</tr></thead><tbody className="[&_td]:border-b [&_td]:border-slate-200 dark:[&_td]:border-slate-700">{groups.map((group) => <tr key={group.id} className="text-slate-700 dark:text-slate-200"><td className="px-4 py-4">{group.group_code}</td><td className="px-4 py-4">{group.group_name}</td><td className="px-4 py-4">{group.parent_line_name || "Line belum diisi"}</td><td className="px-4 py-4">{group.area_name}</td><td className="px-4 py-4">{group.workstation || "-"}</td><td className="px-4 py-4">{group.members.map((member) => member.name).join(", ") || "-"}</td><td className="px-4 py-4">{group.is_active ? "Active" : "Inactive"}</td><td className="px-4 py-4"><div className="flex items-center justify-center gap-2"><UpdateActionButton disabled={busy} label={`Update ${group.group_code}`} onClick={() => { setEditing(group.id); setLineFilter(group.parent_line_id?.toString() ?? "unassigned"); setForm({ group_code: group.group_code, group_name: group.group_name, area_master_id: String(group.area_master_id), workstation: group.workstation || "", is_active: group.is_active, member_ids: group.members.map((member) => member.id) }); window.scrollTo({ top: 0, behavior: "smooth" }); }} /><button type="button" disabled={busy} title="Delete group" aria-label={`Delete ${group.group_code}`} className="flex h-9 w-9 items-center justify-center rounded-md text-rose-500 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50 dark:text-rose-400 dark:hover:bg-rose-500/10" onClick={() => void remove(group)}><svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6m4-6v6M5 7l1 13h12l1-13M9 7V4h6v3" /></svg></button></div></td></tr>)}</tbody></table></PaginatedTable></div>
+    <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"><PaginatedTable><table className="production-table w-full min-w-[700px] border-separate border-spacing-0 text-left text-sm"><thead className="bg-[#0799c9] text-xs uppercase text-white"><tr>{["Code", "Group", "Line", "Area", "Workstation", "Operators", "Status", "Action"].map((label, i) => <th key={i} className="px-4 py-4 text-center first:rounded-tl-[4px] last:rounded-tr-[4px]">{label}</th>)}</tr></thead><tbody className="[&_td]:border-b [&_td]:border-slate-200 dark:[&_td]:border-slate-700">{groups.map((group) => <tr key={group.id} className="text-slate-700 dark:text-slate-200"><td className="px-4 py-4">{group.group_code}</td><td className="px-4 py-4">{group.group_name}</td><td className="px-4 py-4">{group.parent_line_name || "Line belum diisi"}</td><td className="px-4 py-4">{group.area_name}</td><td className="px-4 py-4">{group.workstation || "-"}</td><td className="px-4 py-4">{group.members.map((member) => member.name).join(", ") || "-"}</td><td className="px-4 py-4">{group.is_active ? "Active" : "Inactive"}</td><td className="px-4 py-4"><div className="flex items-center justify-center gap-2"><UpdateActionButton disabled={busy} label={`Update ${group.group_code}`} onClick={() => { setEditing(group.id); setLineFilter(group.parent_line_id?.toString() ?? "unassigned"); setForm({ group_code: group.group_code, group_name: group.group_name, area_master_id: String(group.area_master_id), workstation: group.workstation || "", is_active: group.is_active, member_ids: group.members.map((member) => member.id) }); window.scrollTo({ top: 0, behavior: "smooth" }); }} /><AdminDeleteButton label={`Group ${group.group_code}`} path={`/api/production/groups/${group.id}`} onDeleted={load} disabled={busy} /></div></td></tr>)}</tbody></table></PaginatedTable></div>
   </div>;
 }

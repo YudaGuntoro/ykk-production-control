@@ -241,7 +241,9 @@ public class ProductionControlDbContext : DbContext
             entity.HasOne(x => x.ShiftMaster).WithMany().HasForeignKey(x => x.ShiftMasterId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne(x => x.AreaMaster).WithMany().HasForeignKey(x => x.AreaMasterId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne(x => x.StatusMaster).WithMany().HasForeignKey(x => x.StatusMasterId).OnDelete(DeleteBehavior.Restrict);
-            entity.HasIndex(x => x.OrderNumber).IsUnique();
+            entity.Property(x => x.LotIdentity).HasColumnName("lot_identity").HasMaxLength(80);
+            entity.HasIndex(x => new { x.LineCode, x.OrderNumber }).IsUnique();
+            entity.HasIndex(x => new { x.LineCode, x.LotIdentity }).IsUnique();
             entity.HasIndex(x => new { x.StatusMasterId, x.LineCode });
             entity.HasIndex(x => x.ShiftMasterId);
             entity.HasIndex(x => x.AreaMasterId);

@@ -3,6 +3,7 @@
 import PaginatedTable from "./PaginatedTable";
 
 import UpdateActionButton from "./UpdateActionButton";
+import AdminDeleteButton from "./AdminDeleteButton";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useToast } from "@/context/ToastContext";
@@ -276,7 +277,7 @@ export default function AreaMasterPage() {
                     </span>
                   </td>
                   <td className="px-5 py-4 text-right">
-                    <UpdateActionButton label="Update area" onClick={() => openEdit(item)} />
+                    <UpdateActionButton label="Update area" onClick={() => openEdit(item)} /><AdminDeleteButton label={`Area ${item.line_name}`} path={`/api/production/line-master/${item.id}`} onDeleted={load} disabled={busy} />
                   </td>
                 </tr>
               ))}

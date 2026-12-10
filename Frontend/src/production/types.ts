@@ -78,11 +78,15 @@ export type ProductionDashboardSummary = {
   running_work_orders: number;
   remaining_work_orders: number;
   completed_work_orders: number;
+  running_weight: number;
+  waiting_weight: number;
+  remaining_weight: number;
   total_weight: number;
   actual_qty: number;
   reject_qty: number;
   work_orders: ProductionDashboardWorkOrder[];
   daily_shift_outputs: ProductionDashboardShiftOutput[];
+  line_shift_outputs: ProductionDashboardShiftOutput[];
 };
 
 export type ProductionDashboardWorkOrder = {

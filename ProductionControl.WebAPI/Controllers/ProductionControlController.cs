@@ -36,7 +36,7 @@ public class ProductionControlController : ApiControllerBase
     }
 
     [HttpGet("dashboard")]
-    public async Task<IActionResult> Dashboard([FromQuery] DateTime? date, [FromQuery] DateTime? startDate, [FromQuery] DateTime? endDate, [FromQuery] int? areaId)
+    public async Task<IActionResult> Dashboard([FromQuery] DateTime? date, [FromQuery] DateTime? startDate, [FromQuery] DateTime? endDate, [FromQuery] int? areaId, [FromQuery] int? lineId = null, [FromQuery] int? groupId = null)
     {
         try
         {
@@ -44,9 +44,10 @@ public class ProductionControlController : ApiControllerBase
             var lastDate = (endDate ?? date ?? selectedDate).Date;
             if (lastDate < selectedDate) return BadRequest("End date must be on or after start date.");
             if (areaId.HasValue && areaId.Value != -1 && areaId.Value <= 0) return BadRequest("Invalid area.");
+            if (lineId.HasValue && lineId.Value != -1 && lineId.Value <= 0) return BadRequest("Invalid line.");
+            if (groupId.HasValue && (groupId.Value <= 0 || !areaId.HasValue || areaId.Value == -1)) return BadRequest("Select a valid area for the group.");
             var nextDate = lastDate.AddDays(1);
-            var ordersForDate = await WorkOrderQuery()
-                .Where(x => !areaId.HasValue || (areaId == -1 ? x.AreaMasterId == null : x.AreaMasterId == areaId))
+            var ordersForDate = await FilterDashboardOrders(WorkOrderQuery(), lineId, areaId, groupId)
                 .Where(x =>
                     (x.PlanDate >= selectedDate && x.PlanDate < nextDate) ||
                     (x.CreatedAt >= selectedDate && x.CreatedAt < nextDate) ||
@@ -68,9 +69,9 @@ public class ProductionControlController : ApiControllerBase
                     x.CompletedAt.Value < nextDate)
                 .ToList();
             var actualQty = completedOrders.Sum(x => x.ActualQty);
-            var dailyShiftOutputs = startDate.HasValue || endDate.HasValue
-                ? await GetDailyShiftOutputsForDates(Enumerable.Range(0, (lastDate - selectedDate).Days + 1).Select(day => selectedDate.AddDays(day)).ToList(), areaId)
-                : await GetDailyShiftOutputsForDates(GetPreviousWorkDates(selectedDate, 5), areaId);
+            var shiftOutputs = startDate.HasValue || endDate.HasValue
+                ? await GetDailyShiftOutputsForDates(Enumerable.Range(0, (lastDate - selectedDate).Days + 1).Select(day => selectedDate.AddDays(day)).ToList(), lineId, areaId, groupId)
+                : await GetDailyShiftOutputsForDates(GetPreviousWorkDates(selectedDate, 5), lineId, areaId, groupId);
 
             return ApiOk(new ProductionDashboardSummary
             {
@@ -79,17 +80,33 @@ public class ProductionControlController : ApiControllerBase
                 RunningWorkOrders = ordersForDate.Count(x => x.Status == ProductionWorkOrderStatus.IN_PROGRESS),
                 RemainingWorkOrders = ordersForDate.Count(x => x.Status == ProductionWorkOrderStatus.REMAINING),
                 CompletedWorkOrders = completedOrders.Count,
+                RunningWeight = ordersForDate.Where(x => x.Status == ProductionWorkOrderStatus.IN_PROGRESS).Sum(x => x.ReleaseProductionOrderDetail?.Weight ?? 0m),
+                WaitingWeight = ordersForDate.Where(x => x.Status == ProductionWorkOrderStatus.WAITING).Sum(x => x.ReleaseProductionOrderDetail?.Weight ?? 0m),
+                RemainingWeight = ordersForDate.Where(x => x.Status == ProductionWorkOrderStatus.REMAINING).Sum(x => x.ReleaseProductionOrderDetail?.Weight ?? 0m),
                 TotalWeight = completedOrders.Sum(x => x.ReleaseProductionOrderDetail?.Weight ?? 0m),
                 ActualQty = actualQty,
                 RejectQty = completedOrders.Sum(x => x.RejectQty),
                 WorkOrders = latestOrders.Select(ToDashboardResponse).ToList(),
-                DailyShiftOutputs = dailyShiftOutputs
+                DailyShiftOutputs = shiftOutputs.Daily,
+                LineShiftOutputs = shiftOutputs.ByLine
             });
         }
         catch (Exception ex)
         {
             return ApiBadRequest(ex);
         }
+    }
+
+    [RequirePageAccess(adminOnly: true)]
+    [HttpDelete("work-orders/{id:int}")]
+    public async Task<IActionResult> DeleteScannedWorkOrder(int id)
+    {
+        try
+        {
+            var deleted = await _db.ProductionWorkOrders.Where(x => x.Id == id).ExecuteDeleteAsync();
+            return deleted == 0 ? ApiNotFound("Work order tidak ditemukan.") : ApiOk(new { id }, "Work order berhasil dihapus.");
+        }
+        catch (Exception ex) { return ApiBadRequest(ex); }
     }
 
     [HttpGet("work-orders")]
@@ -129,15 +146,16 @@ public class ProductionControlController : ApiControllerBase
                 throw new ArgumentException("Line is required.");
             }
 
-            if (await _db.ProductionWorkOrders.AnyAsync(x => x.OrderNumber == request.OrderNumber.Trim()))
-            {
-                throw new InvalidOperationException("Order number is already used.");
-            }
+            var requestLot = NormalizeText(request.LotNo);
+            if (await _db.ProductionWorkOrders.AnyAsync(x => x.LineCode == request.LineCode.Trim() &&
+                (x.OrderNumber == request.OrderNumber.Trim() || (requestLot != null && x.LotIdentity == requestLot))))
+                throw new ArgumentException("Lot atau Order No sudah digunakan pada Line ini.");
 
             var order = new ProductionWorkOrder
             {
                 OrderNumber = request.OrderNumber.Trim(),
                 LineCode = request.LineCode.Trim(),
+                LotIdentity = NormalizeText(request.LotNo),
                 PlanDate = request.PlanDate?.Date ?? DateTime.Today,
                 TargetQty = 0,
                 Status = ProductionWorkOrderStatus.WAITING
@@ -169,77 +187,65 @@ public class ProductionControlController : ApiControllerBase
                 throw new ArgumentException("Lot No is required.");
             }
 
-            var existingOrder = await WorkOrderQuery()
-                .FirstOrDefaultAsync(x =>
-                    x.OrderNumber == code ||
-                    x.ReleaseProductionOrderDetail != null && x.ReleaseProductionOrderDetail.LotNo == code);
+            var candidateQuery = WorkOrderQuery().Where(x => x.OrderNumber == code || x.LotIdentity == code);
+            if (lineNo is not null) candidateQuery = candidateQuery.Where(x => x.LineCode == lineNo);
+            var candidates = await candidateQuery.Take(2).ToListAsync();
+            if (candidates.Count > 1)
+                throw new ArgumentException("Lot atau Order No ditemukan pada lebih dari satu Line. Scan barcode dengan kode Line (contoh: L1 LOTNO).");
 
-            if (existingOrder is not null)
+            var lookupLot = candidates.FirstOrDefault()?.LotIdentity ?? code;
+            var shiageResult = await FetchShiageLotNo(lookupLot, lineNo);
+            if (shiageResult is null) return ApiNotFound("Lot No / order number tidak ditemukan di Shiage.");
+            var resultLine = NormalizeText(shiageResult.Line);
+            if (resultLine is null) throw new ArgumentException("Field LINE dari Shiage kosong. Work order tidak disimpan.");
+            resultLine = NormalizeLineCode(resultLine);
+            if (lineNo is not null && !string.Equals(resultLine, lineNo, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Line dari Shiage tidak sesuai dengan barcode. Work order tidak disimpan.");
+
+            var resultLot = NormalizeText(shiageResult.LotNo);
+            if (resultLot is not null && !string.Equals(resultLot, lookupLot, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Lot dari Shiage tidak sesuai dengan hasil scan. Work order tidak disimpan.");
+            var orderNumber = NormalizeText(shiageResult.OrderNo) ?? resultLot ?? lookupLot;
+            var lotNo = resultLot ?? lookupLot;
+            var matches = await WorkOrderQuery().Where(x => x.LineCode == resultLine && (x.LotIdentity == lotNo || x.OrderNumber == orderNumber)).Take(2).ToListAsync();
+            if (matches.Count > 1 || (matches.Count == 1 && matches[0].LotIdentity is not null && !string.Equals(matches[0].LotIdentity, lotNo, StringComparison.OrdinalIgnoreCase)))
+                throw new ArgumentException("Lot atau Order No pada Line ini memiliki data yang bertentangan. Periksa data sebelum scan ulang.");
+            var order = matches.SingleOrDefault();
+            if (order is not null)
             {
-                var shiageSetting = await GetShiageLotNoSettingEntity();
-                if (!shiageSetting.IsActive || string.IsNullOrWhiteSpace(shiageSetting.BaseUrl))
+                if (order.LotIdentity is null)
                 {
-                    throw new InvalidOperationException("Line belum diperbarui. Aktifkan endpoint Shiage Lot No dan isi Base URL di Setting, lalu scan ulang.");
+                    // Old orders without a Lot No can be matched by their Order No, without changing their history.
+                    order.LotIdentity = lotNo;
+                    var detail = await _db.ReleaseProductionOrderDetails.FirstOrDefaultAsync(x => x.ProductionWorkOrderId == order.Id);
+                    if (detail is null)
+                        await UpsertReleaseProductionOrderDetail(order.Id, orderNumber, lotNo, shiageResult.ProjectNo, shiageResult.Weight, shiageResult.ProjectName);
+                    else if (string.IsNullOrWhiteSpace(detail.LotNo))
+                        detail.LotNo = lotNo;
                 }
-
-                var existingLotNo = NormalizeText(existingOrder.ReleaseProductionOrderDetail?.LotNo) ?? code;
-                var existingShiageResult = await FetchShiageLotNo(existingLotNo, lineNo);
-                if (existingShiageResult is null)
-                {
-                    throw new InvalidOperationException("Line belum diperbarui. Lot No tidak ditemukan pada respons endpoint Shiage.");
-                }
-
-                if (string.IsNullOrWhiteSpace(existingShiageResult.Line))
-                {
-                    throw new InvalidOperationException("Line belum diperbarui. Field LINE kosong atau tidak tersedia pada respons endpoint Shiage.");
-                }
-
-                existingOrder.LineCode = NormalizeLineCode(existingShiageResult.Line);
-                AddLog(existingOrder.Id, ProductionActivityType.CUTTING_LIST_SCAN, $"Lot No scan {code}");
+                AddLog(order.Id, ProductionActivityType.CUTTING_LIST_SCAN, $"Lot No scan {code}");
                 await _db.SaveChangesAsync();
-                return ApiOk(ToResponse(existingOrder), "Lot No found.");
+                return ApiOk(ToResponse(order), "Lot No found.");
             }
 
-            var shiageResult = await FetchShiageLotNo(code, lineNo);
-            if (shiageResult is null)
+            await using var transaction = await _db.Database.BeginTransactionAsync();
+            order = new ProductionWorkOrder
             {
-                return ApiNotFound("Lot No / order number was not found.");
-            }
-
-            var orderNumber = NormalizeText(shiageResult.OrderNo) ?? NormalizeText(shiageResult.LotNo) ?? code;
-            var lotNo = NormalizeText(shiageResult.LotNo) ?? code;
-            var order = await WorkOrderQuery()
-                .FirstOrDefaultAsync(x =>
-                    x.OrderNumber == orderNumber ||
-                    x.ReleaseProductionOrderDetail != null && x.ReleaseProductionOrderDetail.LotNo == lotNo);
-
-            if (order is null)
-            {
-                order = new ProductionWorkOrder
-                {
-                    OrderNumber = orderNumber,
-                    LineCode = NormalizeLineCode(shiageResult.Line),
-                    PlanDate = shiageResult.CutPlan ?? DateTime.Today,
-                    TargetQty = 0,
-                    Status = ProductionWorkOrderStatus.WAITING
-                };
-                _db.ProductionWorkOrders.Add(order);
-                await _db.SaveChangesAsync();
-            }
-
-            order.LineCode = NormalizeLineCode(shiageResult.Line);
-            await UpsertReleaseProductionOrderDetail(
-                order.Id,
-                orderNumber,
-                lotNo,
-                shiageResult.ProjectNo,
-                shiageResult.Weight,
-                shiageResult.ProjectName);
+                OrderNumber = orderNumber,
+                LotIdentity = lotNo,
+                LineCode = resultLine,
+                PlanDate = shiageResult.CutPlan ?? DateTime.Today,
+                TargetQty = 0,
+                Status = ProductionWorkOrderStatus.WAITING
+            };
+            _db.ProductionWorkOrders.Add(order);
+            await _db.SaveChangesAsync();
+            await UpsertReleaseProductionOrderDetail(order.Id, orderNumber, lotNo, shiageResult.ProjectNo, shiageResult.Weight, shiageResult.ProjectName);
             var logCode = rawScanCode == code ? code : $"{rawScanCode} -> {code}";
             AddLog(order.Id, ProductionActivityType.CUTTING_LIST_SCAN, $"Lot No scan {logCode}");
             await _db.SaveChangesAsync();
+            await transaction.CommitAsync();
             await ReloadWorkOrder(order);
-
             return ApiCreated(ToResponse(order), "Lot No found from Shiage and registered.");
         }
         catch (Exception ex)
@@ -1002,15 +1008,16 @@ public class ProductionControlController : ApiControllerBase
             }
 
             var orderNumber = NormalizeText(request.LotNo) ?? $"WO-{DateTime.Now:yyyyMMddHHmmssfff}";
-            if (await _db.ProductionWorkOrders.AnyAsync(x => x.OrderNumber == orderNumber))
-            {
-                throw new InvalidOperationException("Order number is already used.");
-            }
+            var requestLot = NormalizeText(request.LotNo);
+            if (await _db.ProductionWorkOrders.AnyAsync(x => x.LineCode == request.LineCode.Trim() &&
+                (x.OrderNumber == orderNumber || (requestLot != null && x.LotIdentity == requestLot))))
+                throw new ArgumentException("Lot atau Order No sudah digunakan pada Line ini.");
 
             var item = new ProductionWorkOrder
             {
                 OrderNumber = orderNumber,
                 LineCode = request.LineCode.Trim(),
+                LotIdentity = NormalizeText(request.LotNo),
                 PlanDate = request.PlanDate.Date,
                 TargetQty = Math.Max(0, request.PlannedQty),
                 Status = ProductionWorkOrderStatus.WAITING
@@ -1026,6 +1033,61 @@ public class ProductionControlController : ApiControllerBase
         {
             return ApiBadRequest(ex);
         }
+    }
+
+    [RequirePageAccess(adminOnly: true)]
+    [HttpDelete("pic-cards/{id:int}")]
+    public async Task<IActionResult> DeletePicCard(int id)
+    {
+        var item = await _db.PicCards.FindAsync(id);
+        if (item is null) return ApiNotFound("Operator tidak ditemukan.");
+        if (await _db.ProductionGroupMembers.AnyAsync(x => x.PicCardId == id) ||
+            await _db.ProductionActiveOperators.AnyAsync(x => x.PicCardId == id) ||
+            await _db.ProductionWorkOrderOperators.AnyAsync(x => x.PicCardId == id) ||
+            await _db.ProductionWorkOrderOperatorSnapshots.AnyAsync(x => x.PicCardId == id))
+            return ApiBadRequest(new ArgumentException("Operator tidak dapat dihapus karena masih terhubung ke grup atau riwayat produksi. Nonaktifkan operator jika diperlukan."));
+        try { _db.PicCards.Remove(item); await _db.SaveChangesAsync(); return ApiOk(new { id }, "Operator berhasil dihapus."); }
+        catch (DbUpdateException) { return ApiBadRequest(new ArgumentException("Operator masih digunakan dan tidak dapat dihapus.")); }
+    }
+
+    [RequirePageAccess(adminOnly: true)]
+    [HttpDelete("shift-masters/{id:int}")]
+    public async Task<IActionResult> DeleteShift(int id)
+    {
+        var item = await _db.ShiftMasters.FindAsync(id);
+        if (item is null) return ApiNotFound("Shift tidak ditemukan.");
+        if (await _db.ProductionWorkOrders.AnyAsync(x => x.ShiftMasterId == id) ||
+            await _db.ProductionActiveOperators.AnyAsync(x => x.ShiftMasterId == id) ||
+            await _db.ProductionWorkOrderOperators.AnyAsync(x => x.ShiftMasterId == id) ||
+            await _db.ProductionWorkOrderOperatorSnapshots.AnyAsync(x => x.ShiftMasterId == id))
+            return ApiBadRequest(new ArgumentException("Shift tidak dapat dihapus karena sudah digunakan dalam produksi atau riwayat operator."));
+        try { _db.ShiftMasters.Remove(item); await _db.SaveChangesAsync(); return ApiOk(new { id }, "Shift berhasil dihapus."); }
+        catch (DbUpdateException) { return ApiBadRequest(new ArgumentException("Shift masih digunakan dan tidak dapat dihapus.")); }
+    }
+
+    [RequirePageAccess(adminOnly: true)]
+    [HttpDelete("production-lines/{id:int}")]
+    public async Task<IActionResult> DeleteProductionLine(int id)
+    {
+        var item = await _db.ProductionLines.FindAsync(id);
+        if (item is null) return ApiNotFound("Line tidak ditemukan.");
+        if (await _db.AreaMasters.AnyAsync(x => x.ParentLineId == id))
+            return ApiBadRequest(new ArgumentException("Line tidak dapat dihapus karena masih memiliki Area."));
+        try { _db.ProductionLines.Remove(item); await _db.SaveChangesAsync(); return ApiOk(new { id }, "Line berhasil dihapus."); }
+        catch (DbUpdateException) { return ApiBadRequest(new ArgumentException("Line masih digunakan dan tidak dapat dihapus.")); }
+    }
+
+    [RequirePageAccess(adminOnly: true)]
+    [HttpDelete("line-master/{id:int}")]
+    public async Task<IActionResult> DeleteArea(int id)
+    {
+        var item = await _db.AreaMasters.FindAsync(id);
+        if (item is null) return ApiNotFound("Area tidak ditemukan.");
+        if (await _db.ProductionGroups.AnyAsync(x => x.AreaMasterId == id) ||
+            await _db.ProductionWorkOrders.AnyAsync(x => x.AreaMasterId == id))
+            return ApiBadRequest(new ArgumentException("Area tidak dapat dihapus karena masih memiliki Group atau digunakan pada work order."));
+        try { _db.AreaMasters.Remove(item); await _db.SaveChangesAsync(); return ApiOk(new { id }, "Area berhasil dihapus."); }
+        catch (DbUpdateException) { return ApiBadRequest(new ArgumentException("Area masih digunakan dan tidak dapat dihapus.")); }
     }
 
     [HttpGet("pic-cards")]
@@ -2206,8 +2268,13 @@ public class ProductionControlController : ApiControllerBase
         }
 
         using var document = JsonDocument.Parse(content);
-        var data = ResolveShiageDataElement(document.RootElement);
-        return data.HasValue ? ToShiageLotNoResult(data.Value) : null;
+        var rows = ResolveShiageDataRows(document.RootElement).Select(ToShiageLotNoResult).ToList();
+        if (lineNo is not null)
+            rows = rows.Where(row => string.Equals(NormalizeText(row.Line), lineNo, StringComparison.OrdinalIgnoreCase)).ToList();
+        var lines = rows.Select(row => NormalizeText(row.Line)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (lines.Count > 1)
+            throw new ArgumentException("Lot ditemukan pada lebih dari satu Line di Shiage. Scan barcode yang menyertakan kode Line.");
+        return rows.FirstOrDefault();
     }
 
     private static string BuildShiageUrl(ProductionIntegrationSetting setting, string? lotNo, string? lineNo = null)
@@ -2786,30 +2853,39 @@ public class ProductionControlController : ApiControllerBase
         detail.UpdatedAt = now;
     }
 
-    private async Task<List<ProductionDailyShiftOutput>> GetDailyShiftOutputsForDates(List<DateTime> workDates, int? areaId)
+    private static IQueryable<ProductionWorkOrder> FilterDashboardOrders(IQueryable<ProductionWorkOrder> query, int? lineId, int? areaId, int? groupId)
+    {
+        if (lineId.HasValue)
+            query = lineId == -1
+                ? query.Where(x => x.AreaMasterId == null || x.AreaMaster!.ParentLineId == null)
+                : query.Where(x => x.AreaMaster != null && x.AreaMaster.ParentLineId == lineId);
+        if (areaId.HasValue)
+            query = areaId == -1 ? query.Where(x => x.AreaMasterId == null) : query.Where(x => x.AreaMasterId == areaId);
+        if (groupId.HasValue)
+            query = query.Where(x => x.GroupId == groupId);
+        return query;
+    }
+
+    private async Task<(List<ProductionDailyShiftOutput> Daily, List<ProductionDailyShiftOutput> ByLine)> GetDailyShiftOutputsForDates(List<DateTime> workDates, int? lineId, int? areaId, int? groupId)
     {
         var startDate = workDates.First();
         var endDate = workDates.Last().AddDays(1);
         var completedStatusId = ProductionStatusMaster.ToId(ProductionWorkOrderStatus.FINISH);
-        var completedOrders = await _db.ProductionWorkOrders.AsNoTracking()
+        var completedOrders = await FilterDashboardOrders(_db.ProductionWorkOrders.AsNoTracking()
             .Include(x => x.ShiftMaster)
-            .Include(x => x.ReleaseProductionOrderDetail)
-            .Where(x => (!areaId.HasValue || (areaId == -1 ? x.AreaMasterId == null : x.AreaMasterId == areaId)) && x.StatusMasterId == completedStatusId &&
+            .Include(x => x.AreaMaster).ThenInclude(x => x!.ParentLine)
+            .Include(x => x.ReleaseProductionOrderDetail), lineId, areaId, groupId)
+            .Where(x => x.StatusMasterId == completedStatusId &&
                 x.CompletedAt.HasValue &&
                 x.CompletedAt.Value >= startDate &&
                 x.CompletedAt.Value < endDate)
             .ToListAsync();
 
-        return workDates.Select(workDate =>
-        {
-            var orders = completedOrders
-                .Where(x => x.CompletedAt!.Value.Date == workDate)
-                .ToList();
-
-            return new ProductionDailyShiftOutput
+        ProductionDailyShiftOutput Summarize(List<ProductionWorkOrder> orders, DateTime date, string label) =>
+            new ProductionDailyShiftOutput
             {
-                Date = workDate,
-                DateLabel = workDate.ToString("dd MMM"),
+                Date = date,
+                DateLabel = label,
                 Shift1Count = orders.Count(x => IsShift(x.ShiftMaster, "SHIFT_1")),
                 Shift2Count = orders.Count(x => IsShift(x.ShiftMaster, "SHIFT_2")),
                 Shift3Count = orders.Count(x => IsShift(x.ShiftMaster, "SHIFT_3")),
@@ -2817,7 +2893,21 @@ public class ProductionControlController : ApiControllerBase
                 Shift2Weight = orders.Where(x => IsShift(x.ShiftMaster, "SHIFT_2")).Sum(x => x.ReleaseProductionOrderDetail?.Weight ?? 0m),
                 Shift3Weight = orders.Where(x => IsShift(x.ShiftMaster, "SHIFT_3")).Sum(x => x.ReleaseProductionOrderDetail?.Weight ?? 0m)
             };
-        }).ToList();
+
+        var daily = workDates.Select(date => Summarize(
+            completedOrders.Where(x => x.CompletedAt!.Value.Date == date).ToList(), date, date.ToString("dd MMM"))).ToList();
+        var linesQuery = _db.ProductionLines.AsNoTracking().AsQueryable();
+        if (lineId.HasValue)
+            linesQuery = linesQuery.Where(x => x.Id == lineId.Value);
+        if (areaId.HasValue)
+            linesQuery = linesQuery.Where(line => _db.AreaMasters.Any(area => area.Id == areaId.Value && area.ParentLineId == line.Id));
+        var lines = await linesQuery.OrderBy(x => x.Name).ToListAsync();
+        var byLine = lines.Select(line => Summarize(
+            completedOrders.Where(x => x.AreaMaster?.ParentLineId == line.Id).ToList(), startDate, line.Name)).ToList();
+        var unassignedOrders = completedOrders.Where(x => x.AreaMaster?.ParentLineId == null).ToList();
+        if (unassignedOrders.Count > 0)
+            byLine.Add(Summarize(unassignedOrders, startDate, "Line belum diisi"));
+        return (daily, byLine);
     }
 
     private static List<DateTime> GetPreviousWorkDates(DateTime selectedDate, int totalDays)

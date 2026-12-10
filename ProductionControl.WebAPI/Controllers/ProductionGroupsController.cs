@@ -23,7 +23,7 @@ public class ProductionGroupsController(ProductionGroupService service) : ApiCon
     [HttpPut("{id:int}")]
     public Task<IActionResult> Update(int id, [FromBody] SaveGroupRequest request) => Save(id, request);
 
-    [RequirePageAccess("group_master")]
+    [RequirePageAccess(adminOnly: true)]
     [HttpDelete("{id:int}")]
     public async Task<IActionResult> Delete(int id)
     {
@@ -32,6 +32,7 @@ public class ProductionGroupsController(ProductionGroupService service) : ApiCon
             if (!await service.DeleteAsync(id)) return ApiNotFound("Group not found.");
             return ApiOk(new { id }, "Group deleted.");
         }
+        catch (InvalidOperationException ex) { return ApiBadRequest(new ArgumentException(ex.Message)); }
         catch (Exception ex) { return ApiBadRequest(ex); }
     }
 

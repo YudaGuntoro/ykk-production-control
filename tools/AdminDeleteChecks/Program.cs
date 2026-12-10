@@ -1,0 +1,104 @@
+using System.Reflection;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.EntityFrameworkCore;
+using MySqlConnector;
+using ProductionControl.Domain.Auth;
+using ProductionControl.Domain.Production;
+using ProductionControl.Persistence.Context;
+using ProductionControl.Persistence.Repositories;
+using ProductionControl.WebAPI.Controllers;
+using ProductionControl.WebAPI.Services;
+
+var cs = new MySqlConnectionStringBuilder(Environment.GetEnvironmentVariable("DELETE_TEST_MYSQL") ?? throw new Exception("Missing connection"));
+if (cs.Server is not ("localhost" or "127.0.0.1")) throw new Exception("Local only");
+cs.Database="";
+await using var admin=new MySqlConnection(cs.ConnectionString); await admin.OpenAsync();
+var name="admin_delete_test_"+Guid.NewGuid().ToString("N");
+async Task Sql(string sql) { await using var c=new MySqlCommand(sql,admin); await c.ExecuteNonQueryAsync(); }
+void Check(bool ok,string text) { if (!ok) throw new Exception(text); Console.WriteLine("PASS: "+text); }
+await Sql($"CREATE DATABASE `{name}`");
+try {
+ cs.Database=name;
+ var options=new DbContextOptionsBuilder<ProductionControlDbContext>().UseMySql(cs.ConnectionString,ServerVersion.AutoDetect(cs.ConnectionString)).Options;
+ await using var db=new ProductionControlDbContext(options); await db.Database.EnsureCreatedAsync();
+ var line=new ProductionLine { Name="Test line" }; var area=new AreaMaster { AreaCode="TAREA", AreaName="Area", ParentLine=line };
+ var group=new ProductionGroup { GroupCode="TGRP",GroupName="Group",AreaMaster=area };
+ var shift=new ShiftMaster { ShiftCode="TEST",ShiftName="Test" };
+ var op=new PicCard { CardUid="TEST", EmployeeNo="TEST", FullName="Test",Department="Test",Shift="Test" };
+ var role=new AppRole { RoleCode="CUSTOM",RoleName="Custom" };
+ var user=new AppUser { Username="test",FullName="Test",PasswordHash="x",PasswordSalt="x",RoleMaster=role };
+ db.AddRange(line,area,group,shift,op,role,user); await db.SaveChangesAsync();
+ db.ProductionGroupMembers.Add(new ProductionGroupMember { GroupId=group.Id, PicCardId=op.Id });
+ db.StatusMasters.Add(new StatusMaster { Id=1, StatusGroup="PRODUCTION_WORK_ORDER", StatusCode="WAITING", StatusName="Waiting" });
+ var workOrder = new ProductionWorkOrder { OrderNumber="TEST", LineCode="L1", AreaMasterId=area.Id, GroupId=group.Id, ShiftMasterId=shift.Id, StatusMasterId=1 };
+ db.ProductionWorkOrders.Add(workOrder);
+ await db.SaveChangesAsync();
+ db.ProductionActivityLogs.Add(new ProductionActivityLog { UserId=user.Id, ProductionWorkOrderId=workOrder.Id, Remarks="test" });
+ await db.SaveChangesAsync();
+ var controller=new ProductionControlController(db,null!,null!) { ControllerContext=new ControllerContext { HttpContext=new DefaultHttpContext() } };
+ var inactiveArea = new AreaMaster { AreaCode="INACTIVE-AREA", AreaName="Inactive area", IsActive=false };
+ db.AreaMasters.Add(inactiveArea); await db.SaveChangesAsync();
+ var filteredAreas = (OkObjectResult)await controller.LineMaster(1, 100, true);
+ var filteredItems = (List<AreaMaster>)filteredAreas.Value!.GetType().GetProperty("data")!.GetValue(filteredAreas.Value)!;
+ Check(filteredItems.Any(x => x.Id==area.Id) && filteredItems.All(x => x.Id!=inactiveArea.Id), "active Area API excludes inactive Area");
+ var users=new UsersController(db) { ControllerContext=new ControllerContext { HttpContext=new DefaultHttpContext() } };
+ var groupController=new ProductionGroupsController(new ProductionGroupService(new ProductionGroupRepository(db))) { ControllerContext=new ControllerContext { HttpContext=new DefaultHttpContext() } };
+ var methods=new[] { (typeof(ProductionControlController),"DeleteScannedWorkOrder"),(typeof(ProductionControlController),"DeletePicCard"),(typeof(ProductionControlController),"DeleteShift"),(typeof(ProductionControlController),"DeleteProductionLine"),(typeof(ProductionControlController),"DeleteArea"),(typeof(UsersController),"DeleteUser"),(typeof(UsersController),"DeleteRole"),(typeof(ProductionGroupsController),"Delete") };
+ foreach(var (type,method) in methods) { var attr=type.GetMethod(method)!.GetCustomAttributesData().FirstOrDefault(x => x.AttributeType == typeof(RequirePageAccessAttribute)); Check(attr is not null && (bool)attr.ConstructorArguments[1].Value!,method+" requires admin authorization"); }
+ var authUser = new AppUser { Username="nonadmin", FullName="Nonadmin", PasswordHash="x", PasswordSalt="x", RoleMaster=role };
+ db.Users.Add(authUser); await db.SaveChangesAsync();
+ var provider = new ServiceCollection().AddSingleton(db).BuildServiceProvider();
+ var http = new DefaultHttpContext { RequestServices=provider, User=new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.NameIdentifier, authUser.Id.ToString()) }, "test")) };
+ var filterContext=new AuthorizationFilterContext(new ActionContext(http,new RouteData(),new Microsoft.AspNetCore.Mvc.Abstractions.ActionDescriptor()),new List<IFilterMetadata>());
+ await new RequirePageAccessAttribute(adminOnly:true).OnAuthorizationAsync(filterContext);
+ Check(filterContext.Result is ForbidResult,"Non-admin is denied by server authorization");
+ db.Users.Remove(authUser); await db.SaveChangesAsync();
+ Check((await controller.DeleteProductionLine(line.Id)) is BadRequestObjectResult,"Line with Area cannot be deleted");
+ Check((await controller.DeleteArea(area.Id)) is BadRequestObjectResult,"Area with Group cannot be deleted");
+ Check((await controller.DeletePicCard(op.Id)) is BadRequestObjectResult,"Operator in Group cannot be deleted");
+ Check((await users.DeleteRole(role.Id)) is BadRequestObjectResult,"Role in use cannot be deleted");
+ var scanOrder = new ProductionWorkOrder { OrderNumber="SCAN-TEST", LineCode="L1", StatusMasterId=1 };
+ db.ProductionWorkOrders.Add(scanOrder); await db.SaveChangesAsync();
+ db.ProductionActivityLogs.Add(new ProductionActivityLog { ProductionWorkOrderId=scanOrder.Id, ActivityType=ProductionActivityType.CUTTING_LIST_SCAN, Remarks="test scan" });
+ db.ReleaseProductionOrderDetails.Add(new ReleaseProductionOrderDetail { ProductionWorkOrderId=scanOrder.Id, LotNo="TEST-LOT", OrderNo="SCAN-TEST" });
+ await db.SaveChangesAsync();
+ Check((await controller.DeleteScannedWorkOrder(scanOrder.Id)) is OkObjectResult,"Scanned Work Order without production can be deleted");
+ Check(!await db.ProductionActivityLogs.AsNoTracking().AnyAsync(x => x.ProductionWorkOrderId==scanOrder.Id) && !await db.ReleaseProductionOrderDetails.AsNoTracking().AnyAsync(x => x.ProductionWorkOrderId==scanOrder.Id),"Deleting scanned order removes only its scan log and local detail");
+ foreach (var status in new[] { (2, "IN_PROGRESS"), (3, "FINISH"), (4, "REMAINING") })
+ {
+  db.StatusMasters.Add(new StatusMaster { Id=status.Item1, StatusGroup="PRODUCTION_WORK_ORDER", StatusCode=status.Item2, StatusName=status.Item2 });
+  await db.SaveChangesAsync();
+  var testOrder = new ProductionWorkOrder { OrderNumber="DELETE-"+status.Item2, LineCode="L1", StatusMasterId=status.Item1, StartedAt=DateTime.Now, GroupId=group.Id };
+  db.ProductionWorkOrders.Add(testOrder); await db.SaveChangesAsync();
+  var activeOp = new ProductionActiveOperator { PicCardId=op.Id, GroupId=group.Id, IsActive=true };
+  db.ProductionActiveOperators.Add(activeOp); await db.SaveChangesAsync();
+  db.ProductionWorkOrderOperators.Add(new ProductionWorkOrderOperator { ProductionWorkOrderId=testOrder.Id, PicCardId=op.Id, ProductionActiveOperatorId=activeOp.Id });
+  db.ProductionWorkOrderOperatorSnapshots.Add(new ProductionWorkOrderOperatorSnapshot { ProductionWorkOrderId=testOrder.Id, PicCardId=op.Id, ProductionActiveOperatorId=activeOp.Id });
+  db.ProductionActivityLogs.Add(new ProductionActivityLog { ProductionWorkOrderId=testOrder.Id, ActivityType=ProductionActivityType.WORK_START, Remarks="test" });
+  db.ReleaseProductionOrderDetails.Add(new ReleaseProductionOrderDetail { ProductionWorkOrderId=testOrder.Id, OrderNo=testOrder.OrderNumber, LotNo="TEST" });
+  await db.SaveChangesAsync();
+  Check((await controller.DeleteScannedWorkOrder(testOrder.Id)) is OkObjectResult,$"{status.Item2} work order deleted");
+  Check(!await db.ProductionWorkOrderOperators.AsNoTracking().AnyAsync(x=>x.ProductionWorkOrderId==testOrder.Id) && !await db.ProductionWorkOrderOperatorSnapshots.AsNoTracking().AnyAsync(x=>x.ProductionWorkOrderId==testOrder.Id) && !await db.ProductionActivityLogs.AsNoTracking().AnyAsync(x=>x.ProductionWorkOrderId==testOrder.Id) && !await db.ReleaseProductionOrderDetails.AsNoTracking().AnyAsync(x=>x.ProductionWorkOrderId==testOrder.Id),$"{status.Item2} related history deleted");
+  Check(await db.ProductionActiveOperators.AsNoTracking().AnyAsync(x=>x.Id==activeOp.Id) && await db.PicCards.AsNoTracking().AnyAsync(x=>x.Id==op.Id) && await db.ProductionGroups.AsNoTracking().AnyAsync(x=>x.Id==group.Id) && await db.ProductionWorkOrders.AsNoTracking().AnyAsync(x=>x.Id==workOrder.Id),$"{status.Item2} shared data and other orders preserved");
+  db.ChangeTracker.Clear();
+  await db.ProductionActiveOperators.Where(x => x.Id == activeOp.Id).ExecuteDeleteAsync();
+ }
+ Check((await controller.DeleteShift(shift.Id)) is BadRequestObjectResult,"Shift used in Work Order cannot be deleted");
+ Check((await users.DeleteUser(user.Id)) is BadRequestObjectResult,"User with activity history cannot be deleted");
+ Check((await groupController.Delete(group.Id)) is BadRequestObjectResult,"Group used in Work Order cannot be deleted");
+ db.ChangeTracker.Clear();
+ await db.ProductionActivityLogs.Where(x => x.ProductionWorkOrderId == workOrder.Id).ExecuteDeleteAsync();
+ await db.ProductionWorkOrders.Where(x => x.Id == workOrder.Id).ExecuteDeleteAsync();
+ Check((await groupController.Delete(group.Id)) is OkObjectResult,"Unused Group can be deleted");
+ Check((await controller.DeletePicCard(op.Id)) is OkObjectResult,"Operator without references can be deleted");
+ Check((await controller.DeleteArea(area.Id)) is OkObjectResult,"Area without references can be deleted");
+ Check((await controller.DeleteProductionLine(line.Id)) is OkObjectResult,"Line without Area can be deleted");
+ Check((await controller.DeleteShift(shift.Id)) is OkObjectResult,"Shift without references can be deleted");
+ Check((await users.DeleteUser(user.Id)) is OkObjectResult,"User without history can be deleted");
+ Check((await users.DeleteRole(role.Id)) is OkObjectResult,"Custom role without users can be deleted");
+} finally { await Sql($"DROP DATABASE `{name}`"); }

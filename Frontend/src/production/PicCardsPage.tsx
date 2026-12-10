@@ -1,6 +1,7 @@
 "use client";
 
 import PaginatedTable from "./PaginatedTable";
+import AdminDeleteButton from "./AdminDeleteButton";
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { useToast } from "@/context/ToastContext";
@@ -460,6 +461,7 @@ export default function PicCardsPage() {
                       >
                         Nonaktifkan
                       </button>
+                      <AdminDeleteButton label={`Operator ${item.full_name}`} path={`/api/production/pic-cards/${item.id}`} onDeleted={load} disabled={busy} />
                     </div>
                   </td>
                 </tr>

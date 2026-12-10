@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import AdminDeleteButton from "./AdminDeleteButton";
 import { useToast } from "@/context/ToastContext";
 import { apiGet, apiPut } from "@/lib/api";
 import type { LoginRole, RolePageAccess } from "./types";
@@ -124,6 +125,11 @@ export default function RoleAccessPage() {
               ))}
             </select>
           </label>
+          {selectedRole && <AdminDeleteButton label={`Role ${selectedRole.role_name}`} path={`/api/users/roles/${selectedRole.id}`} disabled={busy || loading} onDeleted={async () => {
+            const rows = await apiGet<LoginRole[]>("/api/users/roles?isActive=true");
+            setRoles(rows);
+            setSelectedRoleId(String(rows.find((role) => role.role_code?.toUpperCase() !== adminRoleCode)?.id ?? ""));
+          }} />}
           <button
             className="h-11 rounded-md bg-[#0799c9] px-5 text-sm font-bold text-white hover:bg-[#087ea4] disabled:cursor-not-allowed disabled:bg-[#0f5f78] disabled:text-cyan-50"
             disabled={loading || busy || isAdminRole}

@@ -110,3 +110,28 @@ set environment variable `LINE_TEST_MYSQL` ke koneksi lokal dengan izin CREATE D
 lalu jalankan `dotnet run --project tools/LineHierarchyChecks/LineHierarchyChecks.csproj`
 dari root repo. Pemeriksaan mencakup migrasi berulang, referensi lama, nama Area lintas
 Line, penolakan duplikat/Line tidak valid, dan kompatibilitas payload lama.
+
+
+## Work order berdasarkan Lot dan Line
+
+Lot dan Order No yang sama dapat memiliki work order terpisah pada Line berbeda,
+misalnya `L1 261029A048` dan `L2 261029A048`. Status, Group, operator, dan riwayat
+masing-masing work order terpisah. Scan ulang Lot dan Line yang sama menemukan
+work order yang sama. Jika scan tanpa kode Line menghasilkan lebih dari satu Line,
+aplikasi meminta barcode yang menyertakan Line; jangan menebak Line secara otomatis.
+Nilai Line pada barcode adalah field `LINE` Shiage (L1/L2), terpisah dari pilihan
+Line Master yang menjadi induk Area pada Workstation.
+
+Pada database yang sudah ada, backup dan periksa skema sebelum menjalankan
+`ProductionControl/ProductionControl.Persistence/Migrations/20261210_001_work_order_lot_per_line.sql`.
+Migrasi mengisi `lot_identity` dari Lot yang ada, menambahkan unique index untuk
+Line + Lot serta Line + Order No, dan menghapus unique index Order No tunggal.
+Migrasi tidak mengubah ID, Line, status, atau riwayat yang ada. Sebelum menjalankan,
+periksa adanya duplikat Lot + Line, foreign key ke `order_number`, panjang/tipe kolom,
+dan indeks yang sudah ada. Hentikan jika ada konflik. DDL MySQL melakukan implicit
+commit; jika gagal, periksa status setiap langkah sebelum mengulang atau memulihkan
+backup. Jalankan saat proses scan dihentikan dan deploy backend baru sesudah migrasi.
+
+Pengujian MySQL terisolasi: atur `LOT_LINE_TEST_MYSQL` ke koneksi MySQL lokal dengan
+izin membuat database sementara, lalu jalankan `dotnet run --project tools/LotLineChecks`.
+Tes menggunakan respons Shiage tiruan dan membersihkan database sementara.

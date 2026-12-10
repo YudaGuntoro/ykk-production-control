@@ -81,6 +81,35 @@ public class UsersController : ApiControllerBase
         return ApiOk(rows);
     }
 
+    [RequirePageAccess(adminOnly: true)]
+    [HttpDelete("{id:int}")]
+    public async Task<IActionResult> DeleteUser(int id)
+    {
+        var user = await _db.Users.Include(x => x.RoleMaster).FirstOrDefaultAsync(x => x.Id == id);
+        if (user is null) return ApiNotFound("User tidak ditemukan.");
+        if (User.FindFirstValue(ClaimTypes.NameIdentifier) == id.ToString() ||
+            string.Equals(user.RoleMaster?.RoleCode ?? user.Role, "ADMIN", StringComparison.OrdinalIgnoreCase))
+            return ApiBadRequest(new ArgumentException("Akun Admin tidak dapat dihapus."));
+        if (await _db.ProductionActivityLogs.AnyAsync(x => x.UserId == id))
+            return ApiBadRequest(new ArgumentException("User tidak dapat dihapus karena memiliki riwayat aktivitas. Nonaktifkan user jika diperlukan."));
+        try { _db.Users.Remove(user); await _db.SaveChangesAsync(); return ApiOk(new { id }, "User berhasil dihapus."); }
+        catch (DbUpdateException) { return ApiBadRequest(new ArgumentException("User masih digunakan dan tidak dapat dihapus.")); }
+    }
+
+    [RequirePageAccess(adminOnly: true)]
+    [HttpDelete("roles/{id:int}")]
+    public async Task<IActionResult> DeleteRole(int id)
+    {
+        var role = await _db.UserRoles.FirstOrDefaultAsync(x => x.Id == id);
+        if (role is null) return ApiNotFound("Role tidak ditemukan.");
+        if (new[] { "ADMIN", "SUPERVISOR", "OPERATOR", "VIEWER" }.Contains(role.RoleCode.ToUpperInvariant()))
+            return ApiBadRequest(new ArgumentException("Role bawaan sistem tidak dapat dihapus."));
+        if (await _db.Users.AnyAsync(x => x.RoleId == id || (x.RoleId == null && x.Role == role.RoleCode)))
+            return ApiBadRequest(new ArgumentException("Role tidak dapat dihapus karena masih digunakan oleh user."));
+        try { _db.UserRoles.Remove(role); await _db.SaveChangesAsync(); return ApiOk(new { id }, "Role berhasil dihapus."); }
+        catch (DbUpdateException) { return ApiBadRequest(new ArgumentException("Role masih digunakan dan tidak dapat dihapus.")); }
+    }
+
     [HttpGet("roles")]
     public async Task<IActionResult> GetRoles([FromQuery] bool? isActive = null)
     {
