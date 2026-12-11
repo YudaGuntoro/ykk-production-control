@@ -672,6 +672,9 @@ public class ProductionDashboardSummary
 
     [JsonPropertyName("area_shift_outputs")]
     public List<ProductionDailyShiftOutput> AreaShiftOutputs { get; set; } = [];
+
+    [JsonPropertyName("group_shift_outputs")]
+    public List<ProductionDailyShiftOutput> GroupShiftOutputs { get; set; } = [];
 }
 
 public class ProductionDailyShiftOutput
@@ -851,6 +854,12 @@ public class ScanOrderNumberRequest
 
     [JsonPropertyName("lot_no")]
     public string? LotNo { get; set; }
+
+    [JsonPropertyName("line_master_id")]
+    public int? AreaMasterId { get; set; }
+
+    [JsonPropertyName("group_id")]
+    public int? GroupId { get; set; }
 }
 
 public class FabShiageProductionResultResponse

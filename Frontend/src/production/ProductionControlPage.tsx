@@ -270,9 +270,14 @@ export default function ProductionControlPage() {
       return;
     }
 
+    if (!selectedAreaMasterId || !selectedGroupId) {
+      toast.warning({ message: "Pilih Line, Area, dan Group sebelum scan Lot." });
+      return;
+    }
+
     setBusy(true);
     try {
-      const order = await apiPost<ProductionWorkOrder>("/api/production/work-orders/scan", { lot_no: code });
+      const order = await apiPost<ProductionWorkOrder>("/api/production/work-orders/scan", { lot_no: code, line_master_id: Number(selectedAreaMasterId), group_id: Number(selectedGroupId) });
       setOrderNumberCode("");
       setStatusFilter("ALL");
       await refreshFromResponse(order, "Active order selected.", "ALL");

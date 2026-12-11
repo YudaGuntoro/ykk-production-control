@@ -65,7 +65,12 @@ export default function PicCardsPage() {
       toast.success({ message: "Operator berhasil didaftarkan." });
       await load();
     } catch (err) {
-      toast.error({ message: err instanceof Error ? err.message : "Failed to register operator." });
+      const message = err instanceof Error ? err.message : "Failed to register operator.";
+      if (message.startsWith("Nama ") && message.endsWith(" sudah diinput.")) {
+        toast.warning({ title: "Peringatan", message });
+      } else {
+        toast.error({ message });
+      }
     } finally {
       setBusy(false);
     }

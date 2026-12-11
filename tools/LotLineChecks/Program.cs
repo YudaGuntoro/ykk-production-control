@@ -24,11 +24,19 @@ try
  db.StatusMasters.Add(new StatusMaster { Id=1,StatusGroup="PRODUCTION_WORK_ORDER",StatusCode="WAITING",StatusName="Waiting" });
  db.StatusMasters.Add(new StatusMaster { Id=2,StatusGroup="PRODUCTION_WORK_ORDER",StatusCode="IN_PROGRESS",StatusName="Running" });
  db.ProductionIntegrationSettings.Add(new ProductionIntegrationSetting { SettingKey="shiage_lot_no",BaseUrl="http://shiage.test",EndpointPath="/fab-shiage-prod-res/",FilterFieldName="LOT_NO",IsActive=true });
+ var line=new ProductionLine { Name="TB" }; var area=new AreaMaster { AreaCode="ASM", AreaName="Assembly", ParentLine=line };
+ var group1=new ProductionGroup { GroupCode="OUTER1", GroupName="Outer 1", AreaMaster=area, IsActive=true };
+ var group2=new ProductionGroup { GroupCode="OUTER2", GroupName="Outer 2", AreaMaster=area, IsActive=true };
+ var cutting=new AreaMaster { AreaCode="CUT", AreaName="Cutting", ParentLine=line };
+ var cuttingGroup=new ProductionGroup { GroupCode="OUTER1", GroupName="Outer 1", AreaMaster=cutting, IsActive=true };
+ var lineTa=new ProductionLine { Name="TA" }; var taArea=new AreaMaster { AreaCode="TAASM", AreaName="Assembly", ParentLine=lineTa };
+ var taGroup=new ProductionGroup { GroupCode="OUTER1", GroupName="Outer 1", AreaMaster=taArea, IsActive=true };
+ db.AddRange(line,area,group1,group2,cutting,cuttingGroup,lineTa,taArea,taGroup);
  await db.SaveChangesAsync();
  var factory=new MockFactory();
  var controller=new ProductionControlController(db,null!,factory) { ControllerContext=new ControllerContext { HttpContext=new DefaultHttpContext() } };
- async Task<int> Scan(string barcode,int expected) {
-  var result=await controller.ScanWorkOrder(new ScanOrderNumberRequest { LotNo=barcode });
+ async Task<int> Scan(string barcode,int expected,int? groupId=null,int? areaId=null) {
+  var result=await controller.ScanWorkOrder(new ScanOrderNumberRequest { LotNo=barcode, AreaMasterId=areaId ?? area.Id, GroupId=groupId ?? group1.Id });
   var obj=result as ObjectResult; Check(obj?.StatusCode==expected,$"{barcode}: HTTP {expected}");
   if (expected>=400) return 0;
   var data=obj!.Value!.GetType().GetProperty("Data")!.GetValue(obj.Value) as ProductionWorkOrderResponse;
@@ -43,12 +51,18 @@ try
  var l2=await Scan("L2 261029A048",201);
  Check(l1!=l2 && await db.ProductionWorkOrders.CountAsync(x=>x.LotIdentity=="261029A048")==2,"same Lot and Order No create separate L1/L2 orders");
  var l1Again=await Scan("L1 261029A048",200); Check(l1Again==l1 && (await db.ProductionWorkOrders.SingleAsync(x=>x.Id==l1)).StatusMasterId==2,"repeat L1 returns original order and keeps status");
+ var otherGroup=await Scan("L1 261029A048",201,group2.Id);
+ Check(otherGroup!=l1 && await Scan("L1 261029A048",200,group2.Id)==otherGroup,"same Lot and Shiage Line create independent orders per group and rescan returns the correct order");
+ var otherArea=await Scan("L1 261029A048",201,cuttingGroup.Id,cutting.Id);
+ var otherLine=await Scan("L1 261029A048",201,taGroup.Id,taArea.Id);
+ Check(otherArea!=l1 && otherLine!=l1 && otherLine!=otherArea,"same Lot creates independent orders in different production areas and lines");
+ await Scan("L1 261029A048",400,group1.Id,cutting.Id);
  Check((await db.ProductionWorkOrders.SingleAsync(x=>x.Id==l2)).StatusMasterId==1,"L2 status remains independent");
  await Scan("261029A048",400);
- var duplicate=new ProductionWorkOrder { OrderNumber="DIFFERENT",LineCode="L1",LotIdentity="261029A048",StatusMasterId=1 };
+ var duplicate=new ProductionWorkOrder { OrderNumber="DIFFERENT",LineCode="L1",LotIdentity="261029A048",AreaMasterId=area.Id,GroupId=group1.Id,StatusMasterId=1 };
  db.ProductionWorkOrders.Add(duplicate);
  try { await db.SaveChangesAsync(); throw new Exception("Duplicate same Lot+Line accepted"); }
- catch (DbUpdateException) { db.Entry(duplicate).State=EntityState.Detached; Console.WriteLine("PASS: database rejects duplicate Lot+Line"); }
+ catch (DbUpdateException) { db.Entry(duplicate).State=EntityState.Detached; Console.WriteLine("PASS: database rejects duplicate Lot+Line+Area+Group"); }
  Check(factory.Handler.LastQuery.Contains("LINE eq 'L1'") || factory.Handler.LastQuery.Contains("LOT_NO eq '261029A048'"),"Shiage query uses Lot and Line filter");
 }
 finally { await Sql(admin,$"DROP DATABASE `{name}`"); }
@@ -61,12 +75,12 @@ try
  await using var connection=new MySqlConnection(cs.ConnectionString); await connection.OpenAsync();
  await Sql(connection,"""
    CREATE TABLE production_work_orders (id INT PRIMARY KEY, order_number VARCHAR(80) NOT NULL,
-     line_code VARCHAR(50) NOT NULL, status INT NOT NULL, UNIQUE KEY legacy_order_no (order_number));
+     line_code VARCHAR(50) NOT NULL, status INT NOT NULL, line_master_id INT NULL, group_id INT NULL, UNIQUE KEY legacy_order_no (order_number));
    CREATE TABLE release_production_order_details (id INT PRIMARY KEY, production_work_order_id INT NOT NULL,
      lot_no VARCHAR(80), FOREIGN KEY (production_work_order_id) REFERENCES production_work_orders(id));
    CREATE TABLE history_refs (id INT PRIMARY KEY, work_order_id INT NOT NULL,
      FOREIGN KEY (work_order_id) REFERENCES production_work_orders(id));
-   INSERT INTO production_work_orders VALUES (41,'ORDER-OLD','L1',3);
+   INSERT INTO production_work_orders (id,order_number,line_code,status) VALUES (41,'ORDER-OLD','L1',3);
    INSERT INTO release_production_order_details VALUES (12,41,'LOT-OLD');
    INSERT INTO history_refs VALUES (7,41);
    """);
@@ -78,6 +92,11 @@ try
  try { await Sql(connection,"INSERT INTO production_work_orders (id,order_number,line_code,status,lot_identity) VALUES (43,'OTHER','L1',1,'LOT-OLD')"); throw new Exception("Duplicate same Lot+Line accepted"); }
  catch(MySqlException e) when(e.Number==1062) { Console.WriteLine("PASS: migrated database rejects duplicate Lot+Line"); }
  Console.WriteLine("PASS: migration reruns safely and permits same Lot and Order No on another Line");
+ var groupMigration=await File.ReadAllTextAsync("ProductionControl/ProductionControl.Persistence/Migrations/20261211_001_work_order_per_group.sql");
+ await Sql(connection,groupMigration); await Sql(connection,groupMigration);
+ await Sql(connection,"INSERT INTO production_work_orders (id,order_number,line_code,status,lot_identity,line_master_id,group_id) VALUES (44,'ORDER-OLD','L1',1,'LOT-OLD',1,1),(45,'ORDER-OLD','L1',1,'LOT-OLD',1,2)");
+ try { await Sql(connection,"INSERT INTO production_work_orders (id,order_number,line_code,status,lot_identity,line_master_id,group_id) VALUES (46,'OTHER','L1',1,'LOT-OLD',1,1)"); throw new Exception("Duplicate scope accepted"); }
+ catch(MySqlException e) when(e.Number==1062) { Console.WriteLine("PASS: migration allows different groups and rejects duplicate scope"); }
 }
 finally { await Sql(admin,$"DROP DATABASE `{migrationName}`"); }
 

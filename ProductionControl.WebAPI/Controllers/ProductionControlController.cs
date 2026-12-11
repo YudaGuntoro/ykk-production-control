@@ -89,7 +89,8 @@ public class ProductionControlController : ApiControllerBase
                 WorkOrders = latestOrders.Select(ToDashboardResponse).ToList(),
                 DailyShiftOutputs = shiftOutputs.Daily,
                 LineShiftOutputs = shiftOutputs.ByLine,
-                AreaShiftOutputs = shiftOutputs.ByArea
+                AreaShiftOutputs = shiftOutputs.ByArea,
+                GroupShiftOutputs = shiftOutputs.ByGroup
             });
         }
         catch (Exception ex)
@@ -188,9 +189,13 @@ public class ProductionControlController : ApiControllerBase
                 throw new ArgumentException("Lot No is required.");
             }
 
+            if (!request.AreaMasterId.HasValue || !request.GroupId.HasValue ||
+                !await _db.ProductionGroups.AnyAsync(x => x.Id == request.GroupId && x.IsActive && x.AreaMasterId == request.AreaMasterId && x.AreaMaster != null && x.AreaMaster.IsActive))
+                throw new ArgumentException("Pilih Area dan Group aktif yang sesuai sebelum scan Lot.");
+
             var candidateQuery = WorkOrderQuery().Where(x => x.OrderNumber == code || x.LotIdentity == code);
             if (lineNo is not null) candidateQuery = candidateQuery.Where(x => x.LineCode == lineNo);
-            var candidates = await candidateQuery.Take(2).ToListAsync();
+            var candidates = await candidateQuery.Select(x => new { x.LineCode, x.LotIdentity }).Distinct().Take(2).ToListAsync();
             if (candidates.Count > 1)
                 throw new ArgumentException("Lot atau Order No ditemukan pada lebih dari satu Line. Scan barcode dengan kode Line (contoh: L1 LOTNO).");
 
@@ -208,10 +213,18 @@ public class ProductionControlController : ApiControllerBase
                 throw new ArgumentException("Lot dari Shiage tidak sesuai dengan hasil scan. Work order tidak disimpan.");
             var orderNumber = NormalizeText(shiageResult.OrderNo) ?? resultLot ?? lookupLot;
             var lotNo = resultLot ?? lookupLot;
-            var matches = await WorkOrderQuery().Where(x => x.LineCode == resultLine && (x.LotIdentity == lotNo || x.OrderNumber == orderNumber)).Take(2).ToListAsync();
+            var matches = await WorkOrderQuery().Where(x => x.LineCode == resultLine && x.AreaMasterId == request.AreaMasterId && x.GroupId == request.GroupId && (x.LotIdentity == lotNo || x.OrderNumber == orderNumber)).Take(2).ToListAsync();
             if (matches.Count > 1 || (matches.Count == 1 && matches[0].LotIdentity is not null && !string.Equals(matches[0].LotIdentity, lotNo, StringComparison.OrdinalIgnoreCase)))
                 throw new ArgumentException("Lot atau Order No pada Line ini memiliki data yang bertentangan. Periksa data sebelum scan ulang.");
             var order = matches.SingleOrDefault();
+            if (order is null)
+            {
+                // Reuse an unassigned legacy waiting order without losing its history.
+                var legacy = await WorkOrderQuery().Where(x => x.LineCode == resultLine && x.AreaMasterId == null && x.GroupId == null && x.StatusMasterId == 1 && (x.LotIdentity == lotNo || (x.LotIdentity == null && x.OrderNumber == orderNumber))).Take(2).ToListAsync();
+                if (legacy.Count > 1) throw new ArgumentException("Ditemukan lebih dari satu work order lama untuk Lot ini. Periksa data sebelum scan ulang.");
+                order = legacy.SingleOrDefault();
+                if (order is not null) { order.AreaMasterId = request.AreaMasterId; order.GroupId = request.GroupId; }
+            }
             if (order is not null)
             {
                 if (order.LotIdentity is null)
@@ -235,6 +248,8 @@ public class ProductionControlController : ApiControllerBase
                 OrderNumber = orderNumber,
                 LotIdentity = lotNo,
                 LineCode = resultLine,
+                AreaMasterId = request.AreaMasterId,
+                GroupId = request.GroupId,
                 PlanDate = shiageResult.CutPlan ?? DateTime.Today,
                 TargetQty = 0,
                 Status = ProductionWorkOrderStatus.WAITING
@@ -660,6 +675,10 @@ public class ProductionControlController : ApiControllerBase
 
             var groupId = request?.GroupId;
             if (!groupId.HasValue) throw new ArgumentException("Pilih group sebelum Start Order.");
+            if (order.GroupId.HasValue && order.GroupId != groupId)
+                throw new ArgumentException("Work order ini terdaftar pada group lain. Scan Lot untuk group yang dipilih.");
+            if (order.AreaMasterId.HasValue && request?.AreaMasterId.HasValue == true && order.AreaMasterId != request.AreaMasterId)
+                throw new ArgumentException("Work order ini terdaftar pada area lain. Scan Lot untuk area yang dipilih.");
             if (order.Status == ProductionWorkOrderStatus.REMAINING && order.GroupId.HasValue && order.GroupId != groupId)
                 throw new InvalidOperationException("Resume this work order using its original group.");
             var activeOperators = await _db.ProductionActiveOperators
@@ -1122,14 +1141,15 @@ public class ProductionControlController : ApiControllerBase
                 throw new ArgumentException("Nama is required.");
             }
 
-            if (await _db.PicCards.AnyAsync(x => x.CardUid == cardUid))
+            var existingOperator = await _db.PicCards.AsNoTracking().FirstOrDefaultAsync(x => x.EmployeeNo == employeeNo);
+            if (existingOperator is not null)
             {
-                throw new InvalidOperationException("Scan ID is already registered.");
+                throw new ArgumentException($"Nama {existingOperator.FullName} dengan NIK {existingOperator.EmployeeNo} sudah diinput.");
             }
 
-            if (await _db.PicCards.AnyAsync(x => x.EmployeeNo == employeeNo))
+            if (await _db.PicCards.AnyAsync(x => x.CardUid == cardUid))
             {
-                throw new InvalidOperationException("NIK is already registered.");
+                throw new ArgumentException("Scan ID sudah terdaftar.");
             }
 
             var item = new PicCard
@@ -2936,7 +2956,7 @@ public class ProductionControlController : ApiControllerBase
         return query;
     }
 
-    private async Task<(List<ProductionDailyShiftOutput> Daily, List<ProductionDailyShiftOutput> ByLine, List<ProductionDailyShiftOutput> ByArea)> GetDailyShiftOutputsForDates(List<DateTime> workDates, int? lineId, int? areaId, int? groupId)
+    private async Task<(List<ProductionDailyShiftOutput> Daily, List<ProductionDailyShiftOutput> ByLine, List<ProductionDailyShiftOutput> ByArea, List<ProductionDailyShiftOutput> ByGroup)> GetDailyShiftOutputsForDates(List<DateTime> workDates, int? lineId, int? areaId, int? groupId)
     {
         var startDate = workDates.First();
         var endDate = workDates.Last().AddDays(1);
@@ -2988,7 +3008,18 @@ public class ProductionControlController : ApiControllerBase
             $"{area.ParentLine?.Name ?? "Line belum diisi"} / {area.AreaName}")).ToList();
         var noAreaOrders = completedOrders.Where(x => x.AreaMasterId == null).ToList();
         if (noAreaOrders.Count > 0) byArea.Add(Summarize(noAreaOrders, startDate, "Area belum diisi"));
-        return (daily, byLine, byArea);
+        var groupsQuery = _db.ProductionGroups.AsNoTracking().Include(x => x.AreaMaster).ThenInclude(x => x!.ParentLine).AsQueryable();
+        if (lineId.HasValue)
+            groupsQuery = lineId == -1 ? groupsQuery.Where(x => x.AreaMaster!.ParentLineId == null) : groupsQuery.Where(x => x.AreaMaster!.ParentLineId == lineId);
+        if (areaId.HasValue) groupsQuery = groupsQuery.Where(x => x.AreaMasterId == areaId.Value);
+        if (groupId.HasValue) groupsQuery = groupsQuery.Where(x => x.Id == groupId.Value);
+        var groups = await groupsQuery.OrderBy(x => x.AreaMaster!.ParentLine!.Name).ThenBy(x => x.AreaMaster!.AreaName).ThenBy(x => x.GroupCode).ToListAsync();
+        var byGroup = groups.Select(group => Summarize(
+            completedOrders.Where(x => x.GroupId == group.Id).ToList(), startDate,
+            $"{group.AreaMaster?.ParentLine?.Name ?? "Line belum diisi"} / {group.AreaMaster?.AreaName ?? "Area belum diisi"} / {group.GroupCode}")).ToList();
+        var noGroupOrders = completedOrders.Where(x => x.GroupId == null).ToList();
+        if (noGroupOrders.Count > 0) byGroup.Add(Summarize(noGroupOrders, startDate, "Group belum diisi"));
+        return (daily, byLine, byArea, byGroup);
     }
 
     private static List<DateTime> GetPreviousWorkDates(DateTime selectedDate, int totalDays)
